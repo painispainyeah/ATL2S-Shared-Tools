@@ -134,11 +134,12 @@ The editor has a fixed 4096-byte document buffer and a fixed path buffer. It is 
 
 ### `a2cc/`
 
-An experimental native HYPER compiler for a restricted C++ subset. The source documents its supported types and constructs. It is not a complete ISO C++ compiler and does not provide the standard library, heap, libc, or an external runtime.
+An experimental native HYPER compiler for a restricted C++ subset. The source documents its supported types and constructs. It is not a complete ISO C++ compiler and does not provide the standard library, heap, libc, or an external runtime. NOTE: DO NOT USE A2CC FOR YOUR CODEBASE! IT IS EXPERIMENTAL AND **WILL** CORRUPT NOT ONLY YOUR CODEBASE BUT ITSELF!!!
 
 ### `a2cc-workaround/`
 
-A separate compiler build/package workaround with additional source and output verification. Its README documents the safeguards and the specific A2FS cross-file corruption symptom it was designed to detect. These checks detect certain failures; they do not repair an allocator or filesystem defect.
+Since A2CC corrupts source code for testing purposes this application will create a copy of A2CC-Core.a2ex in your working directory, then copy your source code and then "compiles" it then deletes both the copy of the source
+file and the copy of A2CC-Core.a2ex.
 
 ## Installing and running an application
 
