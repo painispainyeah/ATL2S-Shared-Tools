@@ -100,7 +100,6 @@ See the [HYPER SDK notes](documentation/HYPER-SDK.md) for the syscall interface,
 - HYPER is the only target covered by the current documentation.
 - A2EX currently wraps a static ELF executable; it is not a dynamic-linking format or a complete application ABI.
 - The A2FS host utility edits filesystem images directly. Back up images before using mutating commands.
-- The A2CC compiler examples implement a restricted C++ subset, not ISO C++.
 - `tools/a2fs-unlink-src.cpp` is a narrowly targeted recovery program with hard-coded structural checks. It is not a general-purpose filesystem repair tool.
 - The boot contract is a prototype and may change with the kernel and bootloader.
 
