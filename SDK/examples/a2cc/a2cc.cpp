@@ -1,4 +1,3 @@
-
 #include <stdint.h>
 #include <stddef.h>
 
@@ -17,25 +16,29 @@
 //
 // Output: ELF64 ET_EXEC inside a 64-byte A2EX container.
 
-static constexpr uint64_t SOURCE_CAP = 65536;
-static constexpr uint64_t TOKEN_CAP = 16000;
+// Static memory budget: the user image is 2 MiB, and the tables below
+// total about 1.6 MiB, leaving room for code. Limits were raised from the
+// original 1.0.0 values (source 64 KiB, 16000 tokens, 128 functions,
+// 2048 calls, 512 strings, 32 loops, 256 variables).
+static constexpr uint64_t SOURCE_CAP = 131072;
+static constexpr uint64_t TOKEN_CAP = 24000;
 static constexpr uint64_t ELF_CAP = 262144;
 static constexpr uint64_t PACKAGE_CAP = ELF_CAP + 64;
 
 static constexpr uint64_t USER_BASE = 0x40000000ULL;
 static constexpr uint32_t FRAME_SIZE = 2048;
-static constexpr uint32_t MAX_VARIABLES = 256;
-static constexpr uint32_t MAX_FUNCTIONS = 128;
-static constexpr uint32_t MAX_CALLS = 2048;
-static constexpr uint32_t MAX_STRINGS = 512;
-static constexpr uint32_t MAX_LOOPS = 32;
+static constexpr uint32_t MAX_VARIABLES = 1024;
+static constexpr uint32_t MAX_FUNCTIONS = 256;
+static constexpr uint32_t MAX_CALLS = 8192;
+static constexpr uint32_t MAX_STRINGS = 2048;
+static constexpr uint32_t MAX_LOOPS = 64;
 static constexpr uint32_t MAX_PATCHES = 128;
 
 alignas(16) static char source_buffer[SOURCE_CAP];
 alignas(16) static uint8_t elf_buffer[ELF_CAP];
 alignas(16) static uint8_t package_buffer[PACKAGE_CAP];
 
-static uint8_t string_data[16384];
+static uint8_t string_data[65536];
 static uint32_t string_used;
 
 static inline uint64_t syscall3(
@@ -404,6 +407,10 @@ static bool require(const char* text) {
 }
 
 static Token consume() {
+    // Never step past the end-of-input token.
+    if (tokens[token_index].kind == TOK_END)
+        return tokens[token_index];
+
     return tokens[token_index++];
 }
 
@@ -489,15 +496,93 @@ enum ValueType : uint8_t {
     TYPE_INTEGER = 1,
     TYPE_CHARACTER = 2,
     TYPE_BOOLEAN = 3,
-    TYPE_POINTER = 4
+    TYPE_POINTER = 4,
+    TYPE_LONG = 5,
+    TYPE_SHORT = 6,
+    TYPE_ARRAY = 7,
+    TYPE_STRUCT = 8
 };
 
-static bool parse_type(uint8_t& type) {
+static constexpr uint8_t NO_STRUCT = 255;
+static constexpr uint32_t MAX_STRUCTS = 32;
+static constexpr uint32_t MAX_FIELDS = 32;
+
+struct Field {
+    char name[64];
+    uint32_t offset;
+    uint32_t count;
+    uint8_t type;        // TYPE_ARRAY for array fields
+    uint8_t element;     // item type for arrays, pointee type for pointers
+    uint8_t struct_id;   // struct of the pointee or item, when it is a struct
+};
+
+struct StructInfo {
+    char name[64];
+    uint32_t size;
+    uint32_t field_count;
+    Field fields[MAX_FIELDS];
+};
+
+static StructInfo structs[MAX_STRUCTS];
+static uint32_t struct_count;
+
+static int find_struct(const char* name) {
+    for (uint32_t i = 0; i < struct_count; ++i)
+        if (equal(structs[i].name, name))
+            return int(i);
+
+    return -1;
+}
+
+// "Struct.method": the name a member function is registered under.
+static void make_method_name(char* out, uint8_t struct_id, const char* method) {
+    uint32_t n = 0;
+    const char* s = structs[struct_id].name;
+
+    for (uint32_t i = 0; s[i] && n < 62; ++i)
+        out[n++] = s[i];
+
+    if (n < 62)
+        out[n++] = '.';
+
+    for (uint32_t i = 0; method[i] && n < 62; ++i)
+        out[n++] = method[i];
+
+    out[n] = 0;
+}
+
+static uint32_t element_size(uint8_t type) {
+    switch (type) {
+    case TYPE_CHARACTER:
+    case TYPE_BOOLEAN:
+    case TYPE_VOID:
+        return 1;
+    case TYPE_SHORT:
+        return 2;
+    case TYPE_INTEGER:
+        return 4;
+    default:
+        return 8;
+    }
+}
+
+// Size of one item of the given element type (struct-aware).
+static uint32_t pointee_size(uint8_t element, uint8_t struct_id) {
+    return element == TYPE_STRUCT ? structs[struct_id].size : element_size(element);
+}
+
+static bool parse_type(uint8_t& type, uint8_t& element, uint8_t& struct_id) {
+    element = TYPE_VOID;
+    struct_id = NO_STRUCT;
+
     while (take("const") ||
            take("static") ||
            take("unsigned") ||
            take("signed")) {
     }
+
+    if (!take("struct"))
+        take("class");
 
     if (take("void")) type = TYPE_VOID;
     else if (take("char")) type = TYPE_CHARACTER;
@@ -505,18 +590,39 @@ static bool parse_type(uint8_t& type) {
     else if (take("int")) type = TYPE_INTEGER;
     else if (take("long")) {
         take("int");
-        type = TYPE_INTEGER;
+        type = TYPE_LONG;
     }
     else if (take("short")) {
         take("int");
-        type = TYPE_INTEGER;
+        type = TYPE_SHORT;
+    }
+    else if (is_identifier()) {
+        char name[64];
+        token_name(name, tokens[token_index]);
+
+        int found = find_struct(name);
+
+        if (found < 0)
+            return false;
+
+        consume();
+        type = TYPE_STRUCT;
+        struct_id = uint8_t(found);
     }
     else {
         return false;
     }
 
-    if (take("*"))
+    if (take("*")) {
+        if (type == TYPE_STRUCT) {
+            element = TYPE_STRUCT;     // pointer to struct keeps struct_id
+        }
+        else {
+            element = type;
+            struct_id = NO_STRUCT;
+        }
         type = TYPE_POINTER;
+    }
 
     return true;
 }
@@ -530,9 +636,14 @@ struct Function {
 
     uint8_t argument_count;
     uint8_t return_type;
+    uint8_t return_element;
+    uint8_t return_struct;
+    uint8_t struct_id;
 
     char arguments[6][64];
     uint8_t argument_types[6];
+    uint8_t argument_elements[6];
+    uint8_t argument_structs[6];
 };
 
 static Function functions[MAX_FUNCTIONS];
@@ -547,14 +658,222 @@ static int find_function(const char* name) {
     return -1;
 }
 
+// Parses "(params)" for a function. The "(" is already consumed.
+static bool parse_parameters(Function& fn) {
+    if (take(")"))
+        return true;
+
+    if (take("void") && take(")"))
+        return true;
+
+    for (;;) {
+        uint8_t type;
+        uint8_t element;
+        uint8_t struct_id;
+
+        if (!parse_type(type, element, struct_id) ||
+            type == TYPE_VOID ||
+            type == TYPE_STRUCT ||
+            !is_identifier() ||
+            fn.argument_count >= 6)
+            return false;
+
+        Token argument = consume();
+
+        uint32_t index = fn.argument_count++;
+
+        token_name(fn.arguments[index], argument);
+        fn.argument_types[index] = type;
+        fn.argument_elements[index] = element;
+        fn.argument_structs[index] = struct_id;
+
+        if (take(")"))
+            return true;
+
+        if (!require(","))
+            return false;
+    }
+}
+
+// Records the token range of a function body. The "{" is required.
+static bool skip_body(Function& fn) {
+    if (!require("{"))
+        return false;
+
+    fn.body_start = token_index;
+
+    uint32_t depth = 1;
+
+    while (tokens[token_index].kind != TOK_END && depth) {
+        if (is("{")) ++depth;
+        else if (is("}")) --depth;
+
+        ++token_index;
+    }
+
+    if (depth)
+        return false;
+
+    fn.body_end = token_index - 1;
+    return true;
+}
+
+// A member function: "Struct.method", with this as its first argument.
+static bool parse_method(uint32_t struct_id, uint8_t return_type, uint8_t return_element, uint8_t return_struct, const Token& member) {
+    if (function_count >= MAX_FUNCTIONS || return_type == TYPE_STRUCT)
+        return false;
+
+    Function& fn = functions[function_count];
+
+    char method[64];
+    token_name(method, member);
+    make_method_name(fn.name, uint8_t(struct_id), method);
+
+    fn.return_type = return_type;
+    fn.return_element = return_element;
+    fn.return_struct = return_struct;
+    fn.struct_id = uint8_t(struct_id);
+    fn.entry = UINT32_MAX;
+
+    const char* this_name = "this";
+    for (uint32_t i = 0; this_name[i]; ++i)
+        fn.arguments[0][i] = this_name[i];
+    fn.arguments[0][4] = 0;
+    fn.argument_types[0] = TYPE_POINTER;
+    fn.argument_elements[0] = TYPE_STRUCT;
+    fn.argument_structs[0] = uint8_t(struct_id);
+    fn.argument_count = 1;
+
+    if (!require("(") || !parse_parameters(fn) || !skip_body(fn))
+        return false;
+
+    ++function_count;
+    return true;
+}
+
+// "struct Name { members; methods(); };" (class uses the same form).
+static bool parse_struct_definition() {
+    if (!is_identifier() || struct_count >= MAX_STRUCTS)
+        return false;
+
+    Token name = consume();
+
+    char struct_name[64];
+    token_name(struct_name, name);
+
+    if (find_struct(struct_name) >= 0)
+        return false;
+
+    uint32_t id = struct_count++;
+    StructInfo& s = structs[id];
+
+    uint32_t i = 0;
+
+    while (struct_name[i] && i < 63) {
+        s.name[i] = struct_name[i];
+        ++i;
+    }
+
+    s.name[i] = 0;
+    s.size = 0;
+    s.field_count = 0;
+
+    if (!require("{"))
+        return false;
+
+    uint32_t offset = 0;
+
+    while (!take("}")) {
+        if (take("public") || take("private") || take("protected")) {
+            if (!require(":"))
+                return false;
+
+            continue;
+        }
+
+        uint8_t type;
+        uint8_t element;
+        uint8_t struct_id;
+
+        if (!parse_type(type, element, struct_id))
+            return false;
+
+        if (!is_identifier())
+            return false;
+
+        Token member = consume();
+
+        if (is("(")) {
+            if (!parse_method(id, type, element, struct_id, member))
+                return false;
+
+            continue;
+        }
+
+        // Only methods may be void; fields need a real type.
+        if (type == TYPE_VOID || type == TYPE_STRUCT || s.field_count >= MAX_FIELDS)
+            return false;
+
+        Field& f = s.fields[s.field_count];
+        token_name(f.name, member);
+
+        uint32_t unit = element_size(type);
+        uint32_t count = 1;
+
+        if (take("[")) {
+            if (type == TYPE_POINTER ||
+                tokens[token_index].kind != TOK_NUMBER)
+                return false;
+
+            uint64_t n = consume().value;
+
+            if (!require("]") || n == 0 || n > 65536)
+                return false;
+
+            f.type = TYPE_ARRAY;
+            f.element = type;
+            f.struct_id = NO_STRUCT;
+            count = uint32_t(n);
+        }
+        else {
+            f.type = type;
+            f.element = element;
+            f.struct_id = struct_id;
+        }
+
+        if (!require(";"))
+            return false;
+
+        offset = (offset + unit - 1) / unit * unit;
+        f.offset = offset;
+        f.count = count;
+        offset += unit * count;
+        ++s.field_count;
+    }
+
+    s.size = (offset + 7) / 8 * 8;
+    return require(";");
+}
+
 static bool discover_functions() {
     function_count = 0;
+    struct_count = 0;
     token_index = 0;
 
     while (tokens[token_index].kind != TOK_END) {
-        uint8_t return_type;
+        if (take("struct") || take("class")) {
+            if (!parse_struct_definition())
+                return false;
 
-        if (!parse_type(return_type))
+            continue;
+        }
+
+        uint8_t return_type;
+        uint8_t return_element;
+        uint8_t return_struct;
+
+        if (!parse_type(return_type, return_element, return_struct) ||
+            return_type == TYPE_STRUCT)
             return false;
 
         if (!is_identifier() || function_count >= MAX_FUNCTIONS)
@@ -566,56 +885,16 @@ static bool discover_functions() {
 
         token_name(function.name, name);
         function.return_type = return_type;
+        function.return_element = return_element;
+        function.return_struct = return_struct;
+        function.struct_id = NO_STRUCT;
         function.argument_count = 0;
         function.entry = UINT32_MAX;
 
-        if (!require("("))
+        if (!require("(") ||
+            !parse_parameters(function) ||
+            !skip_body(function))
             return false;
-
-        if (!take(")")) {
-            for (;;) {
-                uint8_t argument_type;
-
-                if (!parse_type(argument_type))
-                    return false;
-
-                if (!is_identifier() ||
-                    function.argument_count >= 6)
-                    return false;
-
-                Token argument = consume();
-
-                uint32_t index = function.argument_count++;
-
-                token_name(function.arguments[index], argument);
-                function.argument_types[index] = argument_type;
-
-                if (take(")"))
-                    break;
-
-                if (!require(","))
-                    return false;
-            }
-        }
-
-        if (!require("{"))
-            return false;
-
-        function.body_start = token_index;
-
-        uint32_t depth = 1;
-
-        while (tokens[token_index].kind != TOK_END && depth) {
-            if (is("{")) ++depth;
-            else if (is("}")) --depth;
-
-            ++token_index;
-        }
-
-        if (depth)
-            return false;
-
-        function.body_end = token_index - 1;
 
         ++function_count;
     }
@@ -627,6 +906,9 @@ struct Variable {
     char name[64];
     int32_t displacement;
     uint8_t type;
+    uint8_t element;
+    uint8_t struct_id;
+    uint32_t count;
     bool active;
 };
 
@@ -644,7 +926,7 @@ static int find_variable(const char* name) {
     return -1;
 }
 
-static int add_variable(const char* name, uint8_t type) {
+static int add_variable(const char* name, uint8_t type, uint8_t element = TYPE_VOID, uint8_t struct_id = NO_STRUCT) {
     if (variable_count >= MAX_VARIABLES)
         return -1;
 
@@ -665,6 +947,9 @@ static int add_variable(const char* name, uint8_t type) {
     v.name[i] = 0;
 
     v.type = type;
+    v.element = element;
+    v.struct_id = struct_id;
+    v.count = 1;
     v.active = true;
 
     ++stack_slots;
@@ -771,6 +1056,402 @@ static void emit_binary(const char* op) {
     }
 }
 
+// ---- Typed values: element sizes, typed loads and stores, pointer helpers ----
+
+static uint8_t expr_type = TYPE_VOID;
+static uint8_t expr_element = TYPE_VOID;
+static uint8_t expr_struct = NO_STRUCT;
+static uint8_t current_struct = NO_STRUCT;
+
+static uint32_t step_size(uint8_t type, uint8_t element, uint8_t struct_id) {
+    return type == TYPE_POINTER ? pointee_size(element, struct_id) : 1;
+}
+
+// rax = variable at index, read with the width of its declared type.
+static void emit_load_variable(uint32_t index) {
+    const Variable& v = variables[index];
+    uint32_t d = uint32_t(v.displacement);
+
+    switch (v.type) {
+    case TYPE_CHARACTER:    // movsx rax, byte [rbp+d]
+        emitter->byte(0x48);
+        emitter->byte(0x0F);
+        emitter->byte(0xBE);
+        emitter->byte(0x85);
+        emitter->dword(d);
+        break;
+    case TYPE_BOOLEAN:      // movzx rax, byte [rbp+d]
+        emitter->byte(0x48);
+        emitter->byte(0x0F);
+        emitter->byte(0xB6);
+        emitter->byte(0x85);
+        emitter->dword(d);
+        break;
+    case TYPE_SHORT:        // movsx rax, word [rbp+d]
+        emitter->byte(0x48);
+        emitter->byte(0x0F);
+        emitter->byte(0xBF);
+        emitter->byte(0x85);
+        emitter->dword(d);
+        break;
+    case TYPE_INTEGER:      // movsxd rax, dword [rbp+d]
+        emitter->byte(0x48);
+        emitter->byte(0x63);
+        emitter->byte(0x85);
+        emitter->dword(d);
+        break;
+    default:
+        emit_load(v.displacement);
+        break;
+    }
+}
+
+// rax = *rax, read with the width of type.
+static void load_through_rax(uint8_t type) {
+    switch (type) {
+    case TYPE_CHARACTER:    // movsx rax, byte [rax]
+        emitter->byte(0x48); emitter->byte(0x0F); emitter->byte(0xBE); emitter->byte(0x00);
+        break;
+    case TYPE_BOOLEAN:      // movzx rax, byte [rax]
+        emitter->byte(0x48); emitter->byte(0x0F); emitter->byte(0xB6); emitter->byte(0x00);
+        break;
+    case TYPE_SHORT:        // movsx rax, word [rax]
+        emitter->byte(0x48); emitter->byte(0x0F); emitter->byte(0xBF); emitter->byte(0x00);
+        break;
+    case TYPE_INTEGER:      // movsxd rax, dword [rax]
+        emitter->byte(0x48); emitter->byte(0x63); emitter->byte(0x00);
+        break;
+    default:                // mov rax, [rax]
+        emitter->byte(0x48); emitter->byte(0x8B); emitter->byte(0x00);
+        break;
+    }
+}
+
+// [rdx] = the low bits of rax, written with the width of type.
+static void store_through_rdx(uint8_t type) {
+    switch (type) {
+    case TYPE_CHARACTER:
+    case TYPE_BOOLEAN:
+    case TYPE_VOID:         // mov [rdx], al
+        emitter->byte(0x88); emitter->byte(0x02);
+        break;
+    case TYPE_SHORT:        // mov [rdx], ax
+        emitter->byte(0x66); emitter->byte(0x89); emitter->byte(0x02);
+        break;
+    case TYPE_INTEGER:      // mov [rdx], eax
+        emitter->byte(0x89); emitter->byte(0x02);
+        break;
+    default:                // mov [rdx], rax
+        emitter->byte(0x48); emitter->byte(0x89); emitter->byte(0x02);
+        break;
+    }
+}
+
+// rax = rbp + displacement (address of a local).
+static void emit_lea_rax(int32_t displacement) {
+    emitter->byte(0x48);
+    emitter->byte(0x8D);
+    emitter->byte(0x85);
+    emitter->dword(uint32_t(displacement));
+}
+
+// rax += value (uses the short form when it fits).
+static void emit_add_rax_step(int32_t value) {
+    if (value >= -128 && value <= 127) {
+        emitter->byte(0x48);
+        emitter->byte(0x83);
+        emitter->byte(0xC0);
+        emitter->byte(uint8_t(int8_t(value)));
+    }
+    else {
+        emitter->byte(0x48);
+        emitter->byte(0x05);
+        emitter->dword(uint32_t(value));
+    }
+}
+
+// rax *= size
+static void emit_scale_rax(uint32_t size) {
+    if (size == 1) return;
+    emitter->byte(0x48);
+    emitter->byte(0x69);
+    emitter->byte(0xC0);
+    emitter->dword(size);
+}
+
+// rcx *= size
+static void emit_scale_rcx(uint32_t size) {
+    if (size == 1) return;
+    emitter->byte(0x48);
+    emitter->byte(0x69);
+    emitter->byte(0xC9);
+    emitter->dword(size);
+}
+
+// rax /= size (signed), used for pointer differences.
+static void emit_divide_rax_by(uint32_t size) {
+    if (size == 1) return;
+    emitter->byte(0x48);    // mov rcx, size
+    emitter->byte(0xC7);
+    emitter->byte(0xC1);
+    emitter->dword(size);
+    emitter->byte(0x48);    // cqo
+    emitter->byte(0x99);
+    emitter->byte(0x48);    // idiv rcx
+    emitter->byte(0xF7);
+    emitter->byte(0xF9);
+}
+
+// ---- Stack depth and call-frame helpers ----
+
+// Qwords pushed by the expression code that is currently being emitted.
+// Frames are 16-byte aligned, so this decides the padding at each call.
+static int32_t stack_depth = 0;
+
+static void emit_push_rax() {
+    emitter->byte(0x50);
+    ++stack_depth;
+}
+
+static void emit_pop_rax() {
+    emitter->byte(0x58);
+    --stack_depth;
+}
+
+static void emit_pop_rdx() {
+    emitter->byte(0x5A);
+    --stack_depth;
+}
+
+// rsp -= bytes
+static void emit_sub_rsp(uint32_t bytes) {
+    emitter->byte(0x48);
+    emitter->byte(0x81);
+    emitter->byte(0xEC);
+    emitter->dword(bytes);
+}
+
+// rsp += bytes
+static void emit_add_rsp(uint32_t bytes) {
+    emitter->byte(0x48);
+    emitter->byte(0x81);
+    emitter->byte(0xC4);
+    emitter->dword(bytes);
+}
+
+// reg = [rsp + offset] for the four register arguments (rdi, rsi, rdx, rcx).
+static void emit_load_argument_register(uint32_t index, uint32_t offset) {
+    static const uint8_t modrm[4] = {0xBC, 0xB4, 0x94, 0x8C};  // rdi, rsi, rdx, rcx
+    emitter->byte(0x48);
+    emitter->byte(0x8B);
+    emitter->byte(modrm[index]);
+    emitter->byte(0x24);
+    emitter->dword(offset);
+}
+
+// [rsp + offset] = rax
+static void emit_store_rsp_slot(uint32_t offset) {
+    emitter->byte(0x48);
+    emitter->byte(0x89);
+    emitter->byte(0x84);
+    emitter->byte(0x24);
+    emitter->dword(offset);
+}
+
+// rax = [rsp + offset]
+static void emit_load_rsp_slot(uint32_t offset) {
+    emitter->byte(0x48);
+    emitter->byte(0x8B);
+    emitter->byte(0x84);
+    emitter->byte(0x24);
+    emitter->dword(offset);
+}
+
+// ---- Arrays, lvalues, and indexing ----
+
+static bool expression(uint32_t minimum);
+
+static bool lvalue_valid = false;
+static uint32_t lvalue_start = 0;
+static uint32_t lvalue_end = 0;
+static uint8_t lvalue_type = TYPE_VOID;
+
+static void emit_pop_rcx() {
+    emitter->byte(0x59);
+    --stack_depth;
+}
+
+// Remember the load just emitted at [start, size) as an assignable location.
+static void set_lvalue(uint32_t start, uint8_t type) {
+    lvalue_valid = true;
+    lvalue_start = start;
+    lvalue_end = emitter->size;
+    lvalue_type = type;
+}
+
+static bool at_assignment_operator() {
+    return token_is(tokens[token_index], "=") ||
+           token_is(tokens[token_index], "+=") ||
+           token_is(tokens[token_index], "-=") ||
+           token_is(tokens[token_index], "*=") ||
+           token_is(tokens[token_index], "/=") ||
+           token_is(tokens[token_index], "%=") ||
+           token_is(tokens[token_index], "&=") ||
+           token_is(tokens[token_index], "|=") ||
+           token_is(tokens[token_index], "^=");
+}
+
+static bool at_postfix_operator() {
+    return token_is(tokens[token_index], "++") ||
+           token_is(tokens[token_index], "--");
+}
+
+// Reserves an array in the frame. Its first byte is at displacement.
+// Reserves frame space for a scalar, an array, or a struct object.
+static int reserve_storage(const char* name, uint8_t type, uint8_t element, uint8_t struct_id, uint32_t count) {
+    if (variable_count >= MAX_VARIABLES)
+        return -1;
+
+    uint32_t unit = type == TYPE_STRUCT
+        ? structs[struct_id].size
+        : pointee_size(element, struct_id);
+    uint32_t slots = (unit * count + 7) / 8;
+
+    if (stack_slots + slots > FRAME_SIZE / 8)
+        return -1;
+
+    uint32_t index = variable_count++;
+    Variable& v = variables[index];
+
+    uint32_t i = 0;
+
+    while (name[i] && i < 63) {
+        v.name[i] = name[i];
+        ++i;
+    }
+
+    v.name[i] = 0;
+
+    v.type = type;
+    v.element = element;
+    v.struct_id = struct_id;
+    v.count = count;
+    v.active = true;
+
+    stack_slots += slots;
+    v.displacement = -int32_t(stack_slots * 8);
+
+    return int(index);
+}
+
+// Arrays start zeroed, so reads before writes are deterministic.
+// Storage starts zeroed, so reads before writes are deterministic.
+static void zero_storage(uint32_t index) {
+    const Variable& v = variables[index];
+    uint32_t unit = v.type == TYPE_STRUCT
+        ? structs[v.struct_id].size
+        : pointee_size(v.element, v.struct_id);
+    uint32_t slots = (unit * v.count + 7) / 8;
+
+    for (uint32_t j = 0; j < slots; ++j) {
+        uint32_t d = uint32_t(v.displacement) + 8 * j;
+        emitter->byte(0x48);    // mov qword [rbp+d], 0
+        emitter->byte(0xC7);
+        emitter->byte(0x85);
+        emitter->dword(d);
+        emitter->dword(0);
+    }
+}
+
+// Handles name[index] for arrays and pointers. token_index is at "[".
+
+// Stores to the lvalue whose address is in rax. The load that produced it is
+// removed first, so the store path takes over from the address.
+static bool store_to_lvalue() {
+    uint8_t element = lvalue_type;
+
+    emitter->size = lvalue_start;
+    lvalue_valid = false;
+
+    emit_push_rax();   // address stays on the stack until the store
+
+    Token operation = consume();
+
+    if (token_is(operation, "++") || token_is(operation, "--")) {
+        // Postfix: store the new value, return the old one.
+        // ++ and -- move an integer element by 1. Pointer elements would need
+        // the pointee size, which lvalues do not track yet.
+        int32_t step = 1;
+        if (token_is(operation, "--"))
+            step = -step;
+
+        emitter->byte(0x48);    // mov rdx, [rsp]
+        emitter->byte(0x8B);
+        emitter->byte(0x14);
+        emitter->byte(0x24);
+        emitter->byte(0x48);    // mov rax, rdx
+        emitter->byte(0x89);
+        emitter->byte(0xD0);
+        load_through_rax(element);
+
+        emitter->byte(0x48);    // mov rcx, rax (old value)
+        emitter->byte(0x89);
+        emitter->byte(0xC1);
+        emitter->byte(0x48);    // add rcx, step
+        emitter->byte(0x81);
+        emitter->byte(0xC1);
+        emitter->dword(uint32_t(step));
+
+        emitter->byte(0x48);    // mov rdx, [rsp]
+        emitter->byte(0x8B);
+        emitter->byte(0x14);
+        emitter->byte(0x24);
+        emitter->byte(0x48);    // mov rax, rcx (new value)
+        emitter->byte(0x89);
+        emitter->byte(0xC8);
+        store_through_rdx(element);
+
+        emit_add_rax_step(-step);   // rax = new - step = old value
+
+        emit_pop_rdx();
+        expr_type = element;
+        expr_element = TYPE_VOID;
+        return !emitter->failed;
+    }
+
+    if (!expression(1))
+        return false;
+
+    if (token_is(operation, "=")) {
+        emit_pop_rdx();                // rdx = address
+        store_through_rdx(element);
+    }
+    else {
+        // rcx = rhs; rdx = address; rax = current value
+        emitter->byte(0x48);
+        emitter->byte(0x89);
+        emitter->byte(0xC1);           // mov rcx, rax
+        emitter->byte(0x48);
+        emitter->byte(0x8B);
+        emitter->byte(0x14);
+        emitter->byte(0x24);           // mov rdx, [rsp]
+        emitter->byte(0x48);
+        emitter->byte(0x89);
+        emitter->byte(0xD0);           // mov rax, rdx
+        load_through_rax(element);
+
+        char op[2] = {source_buffer[operation.position], 0};
+        emit_binary(op);
+
+        emit_pop_rdx();                // rdx = address
+        store_through_rdx(element);
+    }
+
+    expr_type = element;
+    expr_element = TYPE_VOID;
+    return !emitter->failed;
+}
+
 static uint32_t call_positions[MAX_CALLS];
 static uint32_t call_targets[MAX_CALLS];
 static uint32_t call_count;
@@ -799,25 +1480,20 @@ static bool expression(uint32_t minimum = 1);
 static bool unary_expression();
 static bool statement();
 
-static bool call_expression(const Token& name) {
-    char function_name[64];
-    token_name(function_name, name);
 
-    int function_index = find_function(function_name);
-
-    if (function_index < 0 || !require("("))
-        return false;
-
-    uint32_t argument_count = 0;
+// Pushes the argument list (after "(") and emits the call. `leading` values
+// (the object for methods) are already on the stack.
+static bool finish_call(uint32_t function_index, uint32_t leading) {
+    uint32_t args = 0;
 
     if (!take(")")) {
         for (;;) {
-            if (argument_count >= 6 ||
+            if (args + leading >= 6 ||
                 !expression(1))
                 return false;
 
-            emitter->byte(0x50);
-            ++argument_count;
+            emit_push_rax();
+            ++args;
 
             if (take(")"))
                 break;
@@ -827,41 +1503,36 @@ static bool call_expression(const Token& name) {
         }
     }
 
-    if (argument_count != functions[function_index].argument_count)
+    uint32_t n = args + leading;
+
+    if (n != functions[function_index].argument_count)
         return false;
 
-    // Keep RSP 16-byte aligned at the call instruction.
-    bool padding = (argument_count & 1u) != 0;
+    // SysV layout: the first four arguments go in rdi, rsi, rdx, rcx; the
+    // fifth and sixth sit on the stack at [rsp] and above at the call.
+    uint32_t k = n > 4 ? n - 4 : 0;
 
-    if (padding) {
-        emitter->byte(0x48);
-        emitter->byte(0x83);
-        emitter->byte(0xEC);
-        emitter->byte(0x08);
+    // Frames are 16-byte aligned, so the pushed qwords plus the stack
+    // arguments must be even at the call instruction.
+    uint32_t pad = (uint32_t(stack_depth) + k) & 1u;
+
+    if (pad)
+        emit_sub_rsp(8);
+
+    if (k)
+        emit_sub_rsp(8 * k);
+
+    // Argument i is pushed in order, so it now sits at this offset from rsp.
+    uint32_t shift = 8 * (pad + k);
+
+    for (uint32_t j = 0; j < k; ++j) {
+        uint32_t i = 4 + j;
+        emit_load_rsp_slot(shift + 8 * (n - 1 - i));
+        emit_store_rsp_slot(8 * j);
     }
 
-    static const uint8_t pop_registers[6][2] = {
-        {0x5F, 0x00}, // RDI
-        {0x5E, 0x00}, // RSI
-        {0x5A, 0x00}, // RDX
-        {0x59, 0x00}, // RCX
-        {0x41, 0x58}, // R8
-        {0x41, 0x59}  // R9
-    };
-
-    for (int i = int(argument_count) - 1; i >= 0; --i) {
-        emitter->byte(pop_registers[i][0]);
-
-        if (pop_registers[i][1])
-            emitter->byte(pop_registers[i][1]);
-    }
-
-    if (padding) {
-        emitter->byte(0x48);
-        emitter->byte(0x83);
-        emitter->byte(0xC4);
-        emitter->byte(0x08);
-    }
+    for (uint32_t i = 0; i < n && i < 4; ++i)
+        emit_load_argument_register(i, shift + 8 * (n - 1 - i));
 
     uint32_t position = emitter->size;
 
@@ -872,18 +1543,214 @@ static bool call_expression(const Token& name) {
         return false;
 
     call_positions[call_count] = position + 1;
-    call_targets[call_count] = uint32_t(function_index);
+    call_targets[call_count] = function_index;
     ++call_count;
+
+    // Drop the stack arguments, padding, and the argument pushes.
+    emit_add_rsp(8 * (pad + k + n));
+    stack_depth -= int32_t(n);
+
+    expr_type = functions[function_index].return_type;
+    expr_element = functions[function_index].return_element;
+    expr_struct = functions[function_index].return_struct;
 
     return true;
 }
 
+static bool call_expression(const Token& name) {
+    char function_name[64];
+    token_name(function_name, name);
+
+    int function_index = find_function(function_name);
+
+    if (function_index >= 0)
+        return require("(") && finish_call(uint32_t(function_index), 0);
+
+    // A bare call inside a member function calls a method on this.
+    if (current_struct == NO_STRUCT)
+        return false;
+
+    char method[128];
+    make_method_name(method, current_struct, function_name);
+    function_index = find_function(method);
+
+    int this_index = find_variable("this");
+
+    if (function_index < 0 || this_index < 0 || !require("("))
+        return false;
+
+    emit_load_variable(uint32_t(this_index));
+    emit_push_rax();
+    return finish_call(uint32_t(function_index), 1);
+}
+
+static int find_field(uint8_t struct_id, const char* name) {
+    const StructInfo& s = structs[struct_id];
+
+    for (uint32_t i = 0; i < s.field_count; ++i)
+        if (equal(s.fields[i].name, name))
+            return int(i);
+
+    return -1;
+}
+
+// rax = object address. Calls the method and leaves the result in rax.
+static bool method_call(uint8_t struct_id, const char* method) {
+    char full[128];
+    make_method_name(full, struct_id, method);
+
+    int function_index = find_function(full);
+
+    if (function_index < 0)
+        return false;
+
+    emit_push_rax();    // this
+
+    if (!require("("))
+        return false;
+
+    return finish_call(uint32_t(function_index), 1);
+}
+
+// rax = base address of an array or pointer, token at "[".
+static bool index_on_rax(uint8_t element, uint8_t struct_id) {
+    emit_push_rax();
+
+    if (!require("[") || !expression(1) || !require("]"))
+        return false;
+
+    emit_scale_rax(pointee_size(element, struct_id));
+    emit_pop_rcx();
+
+    emitter->byte(0x48);    // add rax, rcx
+    emitter->byte(0x01);
+    emitter->byte(0xC8);
+
+    if (element == TYPE_STRUCT) {
+        expr_type = TYPE_STRUCT;
+        expr_element = TYPE_VOID;
+        expr_struct = struct_id;
+        return true;
+    }
+
+    uint32_t start = emitter->size;
+    load_through_rax(element);
+    set_lvalue(start, element);
+
+    expr_type = element;
+    expr_element = TYPE_VOID;
+    expr_struct = NO_STRUCT;
+    return true;
+}
+
+// rax = object address. Applies a field name to it.
+static bool member_access(uint8_t struct_id, const char* name) {
+    int field_index = find_field(struct_id, name);
+
+    if (field_index < 0)
+        return false;
+
+    const Field& f = structs[struct_id].fields[field_index];
+
+    if (f.offset)
+        emit_add_rax_step(int32_t(f.offset));
+
+    if (f.type == TYPE_ARRAY) {
+        expr_type = TYPE_POINTER;
+        expr_element = f.element;
+        expr_struct = f.struct_id;
+        return true;
+    }
+
+    if (f.type == TYPE_STRUCT)
+        return false;   // nested struct members are not supported
+
+    uint32_t start = emitter->size;
+    load_through_rax(f.type);
+    set_lvalue(start, f.type);
+
+    expr_type = f.type;
+    expr_element = f.element;
+    expr_struct = f.struct_id;
+    return true;
+}
+
+// Indexing, "." and "->" after a primary. rax holds the value so far.
+static bool postfix_loop() {
+    for (;;) {
+        if (is("[")) {
+            if (expr_type != TYPE_POINTER)
+                return false;
+
+            uint8_t element = expr_element;
+            uint8_t struct_id = expr_struct;
+
+            if (!index_on_rax(element, struct_id))
+                return false;
+
+            continue;
+        }
+
+        if (is(".") || is("->")) {
+            bool arrow = is("->");
+            uint8_t struct_id = expr_struct;
+
+            if (arrow) {
+                if (expr_type != TYPE_POINTER ||
+                    expr_element != TYPE_STRUCT)
+                    return false;
+            }
+            else if (expr_type != TYPE_STRUCT) {
+                return false;
+            }
+
+            consume();
+
+            if (!is_identifier())
+                return false;
+
+            Token member = consume();
+            char member_name[64];
+            token_name(member_name, member);
+
+            if (is("("))
+                return method_call(struct_id, member_name);
+
+            return member_access(struct_id, member_name);
+        }
+
+        return true;
+    }
+}
+
+// A bare name inside a member function that is a field of this.
+static bool implicit_member(const char* name) {
+    if (current_struct == NO_STRUCT)
+        return false;
+
+    int this_index = find_variable("this");
+
+    if (this_index < 0 || find_field(current_struct, name) < 0)
+        return false;
+
+    emit_load_variable(uint32_t(this_index));
+    expr_type = TYPE_POINTER;
+    expr_element = TYPE_STRUCT;
+    expr_struct = current_struct;
+
+    return member_access(current_struct, name) && postfix_loop();
+}
+
 static bool primary_expression() {
+    expr_type = TYPE_INTEGER;
+    expr_element = TYPE_VOID;
+    expr_struct = NO_STRUCT;
+
     if (take("(")) {
         if (!expression() || !require(")"))
             return false;
 
-        return true;
+        return postfix_loop();
     }
 
     if (tokens[token_index].kind == TOK_NUMBER ||
@@ -919,27 +1786,46 @@ static bool primary_expression() {
     int index = find_variable(variable_name);
 
     if (index < 0)
-        return false;
+        return implicit_member(variable_name);
 
-    emit_load(variables[index].displacement);
+    const Variable& v = variables[index];
+
+    if (v.type == TYPE_ARRAY) {
+        emit_lea_rax(v.displacement);
+        expr_type = TYPE_POINTER;
+        expr_element = v.element;
+        expr_struct = v.struct_id;
+        return postfix_loop();
+    }
+
+    if (v.type == TYPE_STRUCT) {
+        emit_lea_rax(v.displacement);
+        expr_type = TYPE_STRUCT;
+        expr_element = TYPE_VOID;
+        expr_struct = v.struct_id;
+        return postfix_loop();
+    }
+
+    emit_load_variable(uint32_t(index));
+    expr_type = v.type;
+    expr_element = v.element;
+    expr_struct = v.struct_id;
 
     if (take("++") || take("--")) {
         bool increment =
             source_buffer[tokens[token_index - 1].position] == '+';
+        int32_t step = int32_t(
+            step_size(v.type, v.element, v.struct_id)
+        );
 
-        emitter->byte(0x50);
-
-        emitter->byte(0x48);
-        emitter->byte(0x83);
-        emitter->byte(0xC0);
-        emitter->byte(increment ? 1 : 0xFF);
-
-        emit_store(variables[index].displacement);
-
-        emitter->byte(0x58);
+        emit_push_rax();
+        emit_add_rax_step(increment ? step : -step);
+        emit_store(v.displacement);
+        emit_pop_rax();
+        return true;
     }
 
-    return true;
+    return postfix_loop();
 }
 
 static bool unary_expression() {
@@ -953,6 +1839,9 @@ static bool unary_expression() {
         emitter->byte(0x48);
         emitter->byte(0xF7);
         emitter->byte(0xD8);
+        expr_type = TYPE_INTEGER;
+        expr_element = TYPE_VOID;
+        expr_struct = NO_STRUCT;
         return true;
     }
 
@@ -971,6 +1860,9 @@ static bool unary_expression() {
         emitter->byte(0xB6);
         emitter->byte(0xC0);
 
+        expr_type = TYPE_INTEGER;
+        expr_element = TYPE_VOID;
+        expr_struct = NO_STRUCT;
         return true;
     }
 
@@ -982,6 +1874,9 @@ static bool unary_expression() {
         emitter->byte(0xF7);
         emitter->byte(0xD0);
 
+        expr_type = TYPE_INTEGER;
+        expr_element = TYPE_VOID;
+        expr_struct = NO_STRUCT;
         return true;
     }
 
@@ -1001,14 +1896,91 @@ static bool unary_expression() {
         if (index < 0)
             return false;
 
-        emit_load(variables[index].displacement);
+        const Variable& v = variables[index];
 
-        emitter->byte(0x48);
-        emitter->byte(0x83);
-        emitter->byte(0xC0);
-        emitter->byte(increment ? 1 : 0xFF);
+        if (v.type == TYPE_ARRAY || v.type == TYPE_STRUCT)
+            return false;
 
-        emit_store(variables[index].displacement);
+        emit_load_variable(uint32_t(index));
+
+        int32_t step = int32_t(step_size(v.type, v.element, v.struct_id));
+        emit_add_rax_step(increment ? step : -step);
+
+        emit_store(v.displacement);
+        expr_type = v.type;
+        expr_element = v.element;
+        expr_struct = v.struct_id;
+        return true;
+    }
+
+    if (take("&")) {
+        if (is_identifier() &&
+            !token_is(tokens[token_index + 1], "[") &&
+            !token_is(tokens[token_index + 1], ".") &&
+            !token_is(tokens[token_index + 1], "->")) {
+            char variable_name[64];
+            token_name(variable_name, tokens[token_index]);
+
+            int index = find_variable(variable_name);
+
+            if (index >= 0) {
+                consume();
+
+                const Variable& v = variables[index];
+
+                if (v.type == TYPE_ARRAY)
+                    return false;
+
+                emit_lea_rax(v.displacement);
+                expr_type = TYPE_POINTER;
+                expr_element = v.type;
+                expr_struct = v.type == TYPE_STRUCT ? v.struct_id : NO_STRUCT;
+                return true;
+            }
+        }
+
+        if (!unary_expression())
+            return false;
+
+        if (lvalue_valid && lvalue_end == emitter->size) {
+            uint8_t element = lvalue_type;
+            emitter->size = lvalue_start;   // drop the load: rax is the address
+            lvalue_valid = false;
+            expr_type = TYPE_POINTER;
+            expr_element = element;
+            expr_struct = NO_STRUCT;
+            return true;
+        }
+
+        if (expr_type == TYPE_STRUCT) {     // address of a struct object or element
+            expr_type = TYPE_POINTER;
+            expr_element = TYPE_STRUCT;
+            return true;
+        }
+
+        return false;
+    }
+
+    if (take("*")) {
+        if (!unary_expression() || expr_type != TYPE_POINTER)
+            return false;
+
+        uint8_t element = expr_element;
+        uint8_t struct_id = expr_struct;
+
+        if (element == TYPE_STRUCT) {       // *p is the object itself
+            expr_type = TYPE_STRUCT;
+            expr_element = TYPE_VOID;
+            expr_struct = struct_id;
+            return true;
+        }
+
+        uint32_t start = emitter->size;
+        load_through_rax(element);
+        set_lvalue(start, element);
+        expr_type = element;
+        expr_element = TYPE_VOID;
+        expr_struct = NO_STRUCT;
         return true;
     }
 
@@ -1045,6 +2017,9 @@ static bool assignment_expression(uint32_t minimum) {
     if (index < 0)
         return false;
 
+    if (variables[index].type == TYPE_ARRAY)
+        return false;
+
     ++token_index;
 
     Token operation = consume();
@@ -1054,8 +2029,8 @@ static bool assignment_expression(uint32_t minimum) {
             return false;
     }
     else {
-        emit_load(variables[index].displacement);
-        emitter->byte(0x50);
+        emit_load_variable(uint32_t(index));
+        emit_push_rax();
 
         if (!expression(1))
             return false;
@@ -1064,7 +2039,11 @@ static bool assignment_expression(uint32_t minimum) {
         emitter->byte(0x89);
         emitter->byte(0xC1);
 
-        emitter->byte(0x58);
+        emit_pop_rax();
+
+        if (variables[index].type == TYPE_POINTER &&
+            (token_is(operation, "+=") || token_is(operation, "-=")))
+            emit_scale_rcx(pointee_size(variables[index].element, variables[index].struct_id));
 
         char op[2] = {source_buffer[operation.position], 0};
 
@@ -1079,6 +2058,8 @@ static bool assignment_expression(uint32_t minimum) {
     }
 
     emit_store(variables[index].displacement);
+    expr_type = variables[index].type;
+    expr_element = variables[index].element;
     return true;
 }
 
@@ -1090,6 +2071,12 @@ static bool expression(uint32_t minimum) {
         return false;
 
     for (;;) {
+        if (minimum <= 1 &&
+            lvalue_valid &&
+            lvalue_end == emitter->size &&
+            (at_assignment_operator() || at_postfix_operator()))
+            return store_to_lvalue();
+
         uint32_t p = precedence();
 
         if (!p || p < minimum)
@@ -1130,21 +2117,60 @@ static bool expression(uint32_t minimum) {
             emit_mov_rax(equal(op, "&&") ? 0 : 1);
 
             emitter->patch(done, emitter->size);
+            expr_type = TYPE_INTEGER;
+            expr_element = TYPE_VOID;
             continue;
         }
 
-        emitter->byte(0x50);
+        uint8_t left_type = expr_type;
+        uint8_t left_element = expr_element;
+        uint8_t left_struct = expr_struct;
+
+        emit_push_rax();
 
         if (!expression(p + 1))
             return false;
+
+        uint8_t right_type = expr_type;
+        uint8_t right_element = expr_element;
+        uint8_t right_struct = expr_struct;
 
         emitter->byte(0x48);
         emitter->byte(0x89);
         emitter->byte(0xC1);
 
-        emitter->byte(0x58);
+        emit_pop_rax();
 
-        emit_binary(op);
+        bool left_pointer = left_type == TYPE_POINTER;
+        bool right_pointer = right_type == TYPE_POINTER;
+
+        if (equal(op, "-") && left_pointer && right_pointer) {
+            // Pointer difference, measured in elements.
+            emit_binary(op);
+            emit_divide_rax_by(pointee_size(left_element, left_struct));
+            expr_type = TYPE_INTEGER;
+            expr_element = TYPE_VOID;
+        }
+        else if ((equal(op, "+") || equal(op, "-")) &&
+                 left_pointer && !right_pointer) {
+            emit_scale_rcx(pointee_size(left_element, left_struct));
+            emit_binary(op);
+            expr_type = TYPE_POINTER;
+            expr_element = left_element;
+            expr_struct = left_struct;
+        }
+        else if (equal(op, "+") && right_pointer && !left_pointer) {
+            emit_scale_rax(pointee_size(right_element, right_struct));
+            emit_binary(op);
+            expr_type = TYPE_POINTER;
+            expr_element = right_element;
+            expr_struct = right_struct;
+        }
+        else {
+            emit_binary(op);
+            expr_type = TYPE_INTEGER;
+            expr_element = TYPE_VOID;
+        }
     }
 
     return !emitter->failed;
@@ -1152,8 +2178,10 @@ static bool expression(uint32_t minimum) {
 
 static bool declaration(bool semicolon = true) {
     uint8_t type;
+    uint8_t element;
+    uint8_t struct_id;
 
-    if (!parse_type(type) ||
+    if (!parse_type(type, element, struct_id) ||
         type == TYPE_VOID ||
         !is_identifier())
         return false;
@@ -1163,7 +2191,36 @@ static bool declaration(bool semicolon = true) {
     char variable_name[64];
     token_name(variable_name, name);
 
-    int index = add_variable(variable_name, type);
+    if (take("[")) {
+        if (type == TYPE_POINTER ||
+            tokens[token_index].kind != TOK_NUMBER)
+            return false;
+
+        uint64_t count = consume().value;
+
+        if (!require("]") || count == 0 || count > 65536)
+            return false;
+
+        int array = reserve_storage(variable_name, TYPE_ARRAY, type, struct_id, uint32_t(count));
+
+        if (array < 0)
+            return false;
+
+        zero_storage(uint32_t(array));
+        return !semicolon || require(";");
+    }
+
+    if (type == TYPE_STRUCT) {
+        int object = reserve_storage(variable_name, TYPE_STRUCT, TYPE_VOID, struct_id, 1);
+
+        if (object < 0)
+            return false;
+
+        zero_storage(uint32_t(object));
+        return !semicolon || require(";");
+    }
+
+    int index = add_variable(variable_name, type, element, struct_id);
 
     if (index < 0)
         return false;
@@ -1313,9 +2370,100 @@ static bool output_statement() {
     return require(";");
 }
 
+// True when the statement starts with "*name" followed by an assignment.
+static bool deref_assignment_ahead() {
+    if (!is("*") || token_index + 2 >= token_count)
+        return false;
+
+    const Token& target = tokens[token_index + 1];
+    const Token& operation = tokens[token_index + 2];
+
+    if (target.kind != TOK_IDENTIFIER)
+        return false;
+
+    return token_is(operation, "=") ||
+           token_is(operation, "+=") ||
+           token_is(operation, "-=") ||
+           token_is(operation, "*=") ||
+           token_is(operation, "/=") ||
+           token_is(operation, "%=") ||
+           token_is(operation, "&=") ||
+           token_is(operation, "|=") ||
+           token_is(operation, "^=");
+}
+
+// Handles "*p = value;" and "*p op= value;" at statement level.
+static bool deref_assignment() {
+    ++token_index;  // '*'
+
+    Token name = consume();
+    char variable_name[64];
+    token_name(variable_name, name);
+
+    int index = find_variable(variable_name);
+
+    if (index < 0 || variables[index].type != TYPE_POINTER)
+        return false;
+
+    uint8_t element = variables[index].element;
+
+    emit_load_variable(uint32_t(index));  // rax = pointer
+    emit_push_rax();                  // push address
+
+    Token operation = consume();
+
+    if (!expression(1))
+        return false;
+
+    if (token_is(operation, "=")) {
+        emit_pop_rdx();              // pop rdx = address
+        store_through_rdx(element);
+    }
+    else {
+        // rcx = rhs; rdx = address (kept on the stack); rax = current value
+        emitter->byte(0x48);
+        emitter->byte(0x89);
+        emitter->byte(0xC1);              // mov rcx, rax
+        emitter->byte(0x48);
+        emitter->byte(0x8B);
+        emitter->byte(0x14);
+        emitter->byte(0x24);              // mov rdx, [rsp]
+        emitter->byte(0x48);
+        emitter->byte(0x89);
+        emitter->byte(0xD0);              // mov rax, rdx
+        load_through_rax(element);
+
+        char op[2] = {source_buffer[operation.position], 0};
+        emit_binary(op);
+
+        emit_pop_rdx();              // pop rdx = address
+        store_through_rdx(element);
+    }
+
+    return require(";");
+}
+
+// True when the current token begins a declaration: a built-in type keyword,
+// struct/class, or an identifier naming a known struct.
+static bool starts_declaration() {
+    if (is("int") || is("char") || is("long") || is("bool") ||
+        is("short") || is("void") || is("struct") || is("class"))
+        return true;
+
+    if (!is_identifier())
+        return false;
+
+    char name[64];
+    token_name(name, tokens[token_index]);
+    return find_struct(name) >= 0;
+}
+
 static bool statement() {
     if (take(";"))
         return true;
+
+    if (deref_assignment_ahead())
+        return deref_assignment();
 
     if (is("{"))
         return block();
@@ -1461,14 +2609,7 @@ static bool statement() {
 
         if (take(";")) {
         }
-        else if (tokens[token_index].kind == TOK_IDENTIFIER &&
-                 (is("int") || is("char") || is("long") ||
-                  is("bool") || is("short"))) {
-            if (!declaration())
-                return false;
-        }
-        else if (is("int") || is("char") || is("long") ||
-                 is("bool") || is("short")) {
+        else if (starts_declaration()) {
             if (!declaration())
                 return false;
         }
@@ -1579,10 +2720,8 @@ static bool statement() {
     if (is("cin"))
         return false;
 
-    if (is("int") || is("char") || is("long") ||
-        is("bool") || is("short") || is("void")) {
+    if (starts_declaration())
         return declaration();
-    }
 
     if (!expression() || !require(";"))
         return false;
@@ -1595,6 +2734,8 @@ static bool compile_function(uint32_t index) {
 
     variable_count = 0;
     stack_slots = 0;
+    stack_depth = 0;
+    current_struct = function.struct_id;
 
     token_index = function.body_start;
 
@@ -1633,7 +2774,9 @@ static bool compile_function(uint32_t index) {
     for (uint32_t i = 0; i < function.argument_count; ++i) {
         int variable = add_variable(
             function.arguments[i],
-            function.argument_types[i]
+            function.argument_types[i],
+            function.argument_elements[i],
+            function.argument_structs[i]
         );
 
         if (variable < 0)
