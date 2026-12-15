@@ -17,3 +17,7 @@ SDK/examples/a2cc/a2cc-hyper.elf
 SDK/examples/a2cc/a2cc-hyper.elf
 SDK/examples/a2cc/build/a2cc-generated.ld
 SDK/examples/a2cc/build/a2cc.o
+/build
+SDK/examples/SQUARE/editor/linker.ld
+SDK/examples/SQUARE/hello/linker.ld
+scripts/inject-square-apps.sh

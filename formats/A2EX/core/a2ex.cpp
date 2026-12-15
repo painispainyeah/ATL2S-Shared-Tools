@@ -1,258 +1,37 @@
-
 #include "a2ex/a2ex.hpp"
-
 #include <cstring>
 #include <limits>
-
 namespace a2ex {
-
-static uint16_t read16(const uint8_t* p)
-{
-    return static_cast<uint16_t>(p[0]) |
-           (static_cast<uint16_t>(p[1]) << 8);
+static uint16_t r16(const uint8_t*p){return uint16_t(p[0])|(uint16_t(p[1])<<8);}
+static uint32_t r32(const uint8_t*p){return uint32_t(p[0])|(uint32_t(p[1])<<8)|(uint32_t(p[2])<<16)|(uint32_t(p[3])<<24);}
+static uint64_t r64(const uint8_t*p){return uint64_t(r32(p))|(uint64_t(r32(p+4))<<32);}
+uint32_t crc32c(const void*d,size_t n,uint32_t seed){auto*p=(const uint8_t*)d;uint32_t c=~seed;for(size_t i=0;i<n;i++){c^=p[i];for(int b=0;b<8;b++)c=(c>>1)^(0x82F63B78u&(0u-(c&1u)));}return ~c;}
+bool validate_header(const Header&h){
+ if(memcmp(h.magic,"A2EX",4)||h.major_version!=1||h.minor_version>0||h.header_size!=64||h.abi_version!=1||h.flags||h.payload_offset!=64||!h.payload_size)return false;
+ if(h.architecture!=1&&h.architecture!=2)return false;
+ Header t=h;uint32_t expected=t.header_crc32c;t.header_crc32c=0;return crc32c(&t,sizeof(t))==expected;
 }
-
-static uint32_t read32(const uint8_t* p)
-{
-    return static_cast<uint32_t>(p[0]) |
-           (static_cast<uint32_t>(p[1]) << 8) |
-           (static_cast<uint32_t>(p[2]) << 16) |
-           (static_cast<uint32_t>(p[3]) << 24);
+ValidationResult validate_elf(const uint8_t*d,size_t n,Architecture a){
+ auto fail=[](const char*s){return ValidationResult{false,s};};
+ if(!d||n<16||d[0]!=0x7f||d[1]!='E'||d[2]!='L'||d[3]!='F')return fail("not ELF");
+ uint8_t cls=a==Architecture::I386?1:2;uint16_t mach=a==Architecture::I386?3:62;
+ if(d[4]!=cls||d[5]!=1||d[6]!=1)return fail("ELF class/data/version mismatch");
+ size_t eh=cls==1?52:64,phmin=cls==1?32:56;if(n<eh||r16(d+16)!=2||r16(d+18)!=mach)return fail("expected static ET_EXEC for selected architecture");
+ uint64_t po=cls==1?r32(d+28):r64(d+32);uint16_t es=cls==1?r16(d+40):r16(d+52),pe=cls==1?r16(d+42):r16(d+54),pn=cls==1?r16(d+44):r16(d+56);
+ if(es<eh||!pn||pe<phmin||po>n||uint64_t(pn)>(n-po)/pe)return fail("invalid ELF program-header table");
+ bool load=false;
+ for(uint16_t i=0;i<pn;i++){const uint8_t*p=d+po+uint64_t(i)*pe;uint32_t type=r32(p);if(type==2||type==3)return fail("dynamic/interpreted ELF unsupported");if(type==1)load=true;}
+ return load?ValidationResult{true,"valid static ELF"}:fail("ELF has no loadable segment");
 }
-
-static uint64_t read64(const uint8_t* p)
-{
-    return static_cast<uint64_t>(read32(p)) |
-           (static_cast<uint64_t>(read32(p + 4)) << 32);
+ValidationResult validate_file(const uint8_t*d,size_t n){
+ if (!d || n < 64) return {false, "short A2EX"};
+ Header h{};
+ memcpy(&h, d, 64);
+ if (!validate_header(h)) return {false, "invalid A2EX header/checksum"};
+ if (h.payload_offset > n || h.payload_size != n - h.payload_offset)
+  return {false, "payload size mismatch"};
+ if (crc32c(d + h.payload_offset, h.payload_size) != h.payload_crc32c)
+  return {false, "payload checksum mismatch"};
+ return validate_elf(d + h.payload_offset, size_t(h.payload_size), Architecture(h.architecture));
 }
-
-uint32_t crc32c(
-    const void* data,
-    size_t length,
-    uint32_t seed
-)
-{
-    const auto* bytes =
-        static_cast<const uint8_t*>(data);
-
-    uint32_t crc = ~seed;
-
-    for (size_t i = 0; i < length; ++i) {
-        crc ^= bytes[i];
-
-        for (unsigned bit = 0; bit < 8; ++bit) {
-            crc = (crc >> 1) ^
-                (0x82F63B78u & (0u - (crc & 1u)));
-        }
-    }
-
-    return ~crc;
-}
-
-bool validate_header(const Header& header)
-{
-    if (std::memcmp(header.magic, "A2EX", 4) != 0)
-        return false;
-
-    if (header.major_version != kMajorVersion)
-        return false;
-
-    if (header.minor_version > kMinorVersion)
-        return false;
-
-    if (header.header_size != kHeaderSize)
-        return false;
-
-    if (header.abi_version != kAbiVersion)
-        return false;
-
-    if (header.architecture !=
-            static_cast<uint16_t>(Architecture::I386) &&
-        header.architecture !=
-            static_cast<uint16_t>(Architecture::X86_64))
-        return false;
-
-    if (header.flags != FlagNone)
-        return false;
-
-    if (header.payload_offset != kHeaderSize)
-        return false;
-
-    if (header.payload_size == 0)
-        return false;
-
-    Header copy = header;
-    uint32_t expected = copy.header_crc32c;
-
-    copy.header_crc32c = 0;
-
-    return crc32c(&copy, sizeof(copy)) == expected;
-}
-
-ValidationResult validate_elf(
-    const uint8_t* data,
-    size_t size,
-    Architecture architecture
-)
-{
-    auto fail = [](const char* reason) {
-        return ValidationResult{false, reason};
-    };
-
-    if (!data || size < 16)
-        return fail("ELF file is too small");
-
-    if (data[0] != 0x7F ||
-        data[1] != 'E' ||
-        data[2] != 'L' ||
-        data[3] != 'F')
-        return fail("Payload is not an ELF executable");
-
-    const uint8_t elf_class = data[4];
-    const uint8_t elf_data = data[5];
-    const uint8_t elf_version = data[6];
-
-    if (elf_data != 1)
-        return fail("Only little-endian ELF is supported");
-
-    if (elf_version != 1)
-        return fail("Unsupported ELF version");
-
-    uint16_t expected_machine = 0;
-    uint8_t expected_class = 0;
-
-    switch (architecture) {
-        case Architecture::I386:
-            expected_class = 1;
-            expected_machine = 3;
-            break;
-
-        case Architecture::X86_64:
-            expected_class = 2;
-            expected_machine = 62;
-            break;
-
-        default:
-            return fail("Unsupported A2EX architecture");
-    }
-
-    if (elf_class != expected_class)
-        return fail("ELF architecture class mismatch");
-
-    const size_t elf_header_size =
-        elf_class == 1 ? 52 : 64;
-
-    const size_t minimum_phdr_size =
-        elf_class == 1 ? 32 : 56;
-
-    if (size < elf_header_size)
-        return fail("Incomplete ELF header");
-
-    const uint16_t elf_type = read16(data + 16);
-    const uint16_t machine = read16(data + 18);
-
-    if (elf_type != 2)
-        return fail("Only statically linked ET_EXEC ELF is supported");
-
-    if (machine != expected_machine)
-        return fail("ELF machine does not match A2EX architecture");
-
-    uint64_t phoff;
-    uint16_t phentsize;
-    uint16_t phnum;
-    uint16_t ehsize;
-
-    if (elf_class == 1) {
-        phoff = read32(data + 28);
-        ehsize = read16(data + 40);
-        phentsize = read16(data + 42);
-        phnum = read16(data + 44);
-    } else {
-        phoff = read64(data + 32);
-        ehsize = read16(data + 52);
-        phentsize = read16(data + 54);
-        phnum = read16(data + 56);
-    }
-
-    if (ehsize < elf_header_size)
-        return fail("Invalid ELF header size");
-
-    if (phnum == 0)
-        return fail("ELF has no program headers");
-
-    if (phentsize < minimum_phdr_size)
-        return fail("Invalid ELF program header size");
-
-    if (phoff > size)
-        return fail("ELF program header offset is invalid");
-
-    if (phnum >
-        (std::numeric_limits<uint64_t>::max() - phoff) /
-            phentsize)
-        return fail("ELF program header table overflows");
-
-    const uint64_t table_size =
-        static_cast<uint64_t>(phnum) * phentsize;
-
-    if (table_size > size - phoff)
-        return fail("ELF program header table is truncated");
-
-    for (uint16_t i = 0; i < phnum; ++i) {
-        const uint8_t* ph =
-            data + phoff +
-            static_cast<uint64_t>(i) * phentsize;
-
-        const uint32_t type = read32(ph);
-
-        // PT_DYNAMIC = 2
-        if (type == 2)
-            return fail("Dynamic ELF executables are not supported");
-
-        // PT_INTERP = 3
-        if (type == 3)
-            return fail("ELF requires an external interpreter");
-    }
-
-    return {true, "Valid static ELF executable"};
-}
-
-ValidationResult validate_file(
-    const uint8_t* data,
-    size_t size
-)
-{
-    if (!data || size < sizeof(Header))
-        return {false, "File is smaller than the A2EX header"};
-
-    Header header{};
-
-    std::memcpy(&header, data, sizeof(header));
-
-    if (!validate_header(header))
-        return {false, "Invalid A2EX header or checksum"};
-
-    if (header.payload_offset > size)
-        return {false, "A2EX payload offset is outside the file"};
-
-    if (header.payload_size !=
-        size - header.payload_offset)
-        return {false, "A2EX payload size does not match file size"};
-
-    const uint8_t* payload =
-        data + header.payload_offset;
-
-    if (crc32c(payload, header.payload_size) !=
-        header.payload_crc32c)
-        return {false, "A2EX payload checksum mismatch"};
-
-    const auto architecture =
-        static_cast<Architecture>(header.architecture);
-
-    return validate_elf(
-        payload,
-        static_cast<size_t>(header.payload_size),
-        architecture
-    );
-}
-
 }
