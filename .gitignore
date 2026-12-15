@@ -21,3 +21,4 @@ SDK/examples/a2cc/build/a2cc.o
 SDK/examples/SQUARE/editor/linker.ld
 SDK/examples/SQUARE/hello/linker.ld
 scripts/inject-square-apps.sh
+/SDK/examples/SQUARE/editor/build
