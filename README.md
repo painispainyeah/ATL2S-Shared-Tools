@@ -107,3 +107,8 @@ See the [HYPER SDK notes](documentation/HYPER-SDK.md) for the syscall interface,
 ## License
 
 This repository is distributed under the GNU General Public License v3.0. See [LICENSE](LICENSE). Third-party components, if added, must retain their own license and attribution notices.
+
+
+## Wiki
+
+The [Shared Tools wiki](wiki/Home.md) documents A2EX, A2FS host utilities, the HYPER SDK, and experimental tools. Its current scope remains HYPER-only.
