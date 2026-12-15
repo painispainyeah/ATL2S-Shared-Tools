@@ -12,3 +12,8 @@ C:\Users\DFMRendering\Documents\ATL2S\shared\formats\A2EX\build
 C:\Users\DFMRendering\Documents\ATL2S\shared\formats\A2FS\host\build 
 /formats/A2EX/build
 /formats/A2FS/host/build
+SDK/examples/a2cc/a2cc-hyper.a2ex
+SDK/examples/a2cc/a2cc-hyper.elf
+SDK/examples/a2cc/a2cc-hyper.elf
+SDK/examples/a2cc/build/a2cc-generated.ld
+SDK/examples/a2cc/build/a2cc.o

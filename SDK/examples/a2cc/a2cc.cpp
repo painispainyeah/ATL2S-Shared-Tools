@@ -12,6 +12,10 @@
 //   assignments and compound assignments
 //   if/else, while, do/while, for
 //   break, continue, return
+//   enum constants, scalar casts, sizeof, ternary expressions
+//   integer literals in decimal/octal/hex/binary with C suffixes
+//   local array initializers, string pointers, object-like #define/#undef
+//   #ifdef/#ifndef/#else/#endif and integer cout output
 //   cout << "string" << endl
 //
 // Output: ELF64 ET_EXEC inside a 64-byte A2EX container.
@@ -22,7 +26,10 @@
 // 2048 calls, 512 strings, 32 loops, 256 variables).
 static constexpr uint64_t SOURCE_CAP = 131072;
 static constexpr uint64_t TOKEN_CAP = 24000;
-static constexpr uint64_t ELF_CAP = 262144;
+// HYPER's current shell loader copies a single PT_LOAD image into a 4 KiB
+// user-image buffer. Keep generated code within that real platform limit.
+static constexpr uint64_t MAX_LOAD_SEGMENT = 4096;
+static constexpr uint64_t ELF_CAP = 0x1000 + MAX_LOAD_SEGMENT;
 static constexpr uint64_t PACKAGE_CAP = ELF_CAP + 64;
 
 static constexpr uint64_t USER_BASE = 0x40000000ULL;
@@ -40,6 +47,12 @@ alignas(16) static uint8_t package_buffer[PACKAGE_CAP];
 
 static uint8_t string_data[65536];
 static uint32_t string_used;
+
+static char preprocessed_buffer[SOURCE_CAP];
+static constexpr uint32_t MAX_MACROS = 96;
+struct Macro { char name[64]; char value[256]; bool active; };
+static Macro macros[MAX_MACROS];
+static uint32_t macro_count;
 
 static inline uint64_t syscall3(
     uint64_t number,
@@ -214,6 +227,238 @@ static bool identifier_char(char c) {
            (c >= '0' && c <= '9');
 }
 
+static int find_macro(const char* name) {
+    for (uint32_t i = 0; i < macro_count; ++i)
+        if (macros[i].active && equal(macros[i].name, name))
+            return int(i);
+    return -1;
+}
+
+static bool append_preprocessed(uint32_t& used, const char* text, uint32_t count) {
+    if (uint64_t(used) + count >= SOURCE_CAP)
+        return false;
+    for (uint32_t i = 0; i < count; ++i)
+        preprocessed_buffer[used++] = text[i];
+    return true;
+}
+
+static bool append_macro_expansion(uint32_t& output, const char* value, uint32_t depth, int parent_macro) {
+    if (depth >= 8)
+        return append_preprocessed(output, value, uint32_t(length(value)));
+    uint32_t i = 0;
+    while (value[i]) {
+        if (value[i] == '"' || value[i] == '\'') {
+            char quote = value[i];
+            uint32_t start = i++;
+            while (value[i]) {
+                if (value[i] == '\\' && value[i + 1]) { i += 2; continue; }
+                if (value[i++] == quote) break;
+            }
+            if (!append_preprocessed(output, value + start, i - start)) return false;
+        }
+        else if (identifier_start(value[i])) {
+            uint32_t start = i++;
+            while (identifier_char(value[i])) ++i;
+            char name[64];
+            uint32_t n = i - start;
+            if (n >= sizeof(name)) {
+                if (!append_preprocessed(output, value + start, n)) return false;
+                continue;
+            }
+            for (uint32_t j = 0; j < n; ++j) name[j] = value[start + j];
+            name[n] = 0;
+            int macro = find_macro(name);
+            if (macro >= 0 && macro != parent_macro) {
+                if (!append_macro_expansion(output, macros[macro].value, depth + 1, macro)) return false;
+            }
+            else if (!append_preprocessed(output, value + start, n)) return false;
+        }
+        else {
+            if (!append_preprocessed(output, value + i, 1)) return false;
+            ++i;
+        }
+    }
+    return true;
+}
+
+static bool preprocess_source() {
+    macro_count = 0;
+    uint32_t output = 0;
+    uint32_t input = 0;
+    bool block_comment = false;
+    bool active = true;
+    struct Conditional { bool parent; bool condition; bool had_else; };
+    Conditional conditions[16];
+    uint32_t conditional_depth = 0;
+
+    while (source_buffer[input]) {
+        uint32_t line_start = input;
+        while (source_buffer[input] && source_buffer[input] != '\n') ++input;
+        uint32_t line_end = input;
+        if (source_buffer[input] == '\n') ++input;
+
+        uint32_t first = line_start;
+        while (first < line_end && (source_buffer[first] == ' ' || source_buffer[first] == '\t' || source_buffer[first] == '\r')) ++first;
+
+        if (!block_comment && first < line_end && source_buffer[first] == '#') {
+            uint32_t p = first + 1;
+            while (p < line_end && (source_buffer[p] == ' ' || source_buffer[p] == '\t')) ++p;
+            uint32_t word_start = p;
+            while (p < line_end && identifier_char(source_buffer[p])) ++p;
+            char directive[24];
+            uint32_t word_len = p - word_start;
+            if (word_len >= sizeof(directive)) return false;
+            for (uint32_t i = 0; i < word_len; ++i) directive[i] = source_buffer[word_start + i];
+            directive[word_len] = 0;
+            while (p < line_end && (source_buffer[p] == ' ' || source_buffer[p] == '\t')) ++p;
+
+            if (equal(directive, "ifdef") || equal(directive, "ifndef")) {
+                if (conditional_depth >= 16 || p >= line_end) return false;
+                uint32_t start = p;
+                while (p < line_end && identifier_char(source_buffer[p])) ++p;
+                char name[64];
+                uint32_t n = p - start;
+                if (!n || n >= sizeof(name)) return false;
+                for (uint32_t i = 0; i < n; ++i) name[i] = source_buffer[start + i];
+                name[n] = 0;
+                bool exists = find_macro(name) >= 0;
+                bool condition = equal(directive, "ifdef") ? exists : !exists;
+                conditions[conditional_depth++] = {active, condition, false};
+                active = active && condition;
+            }
+            else if (equal(directive, "if")) {
+                if (conditional_depth >= 16) return false;
+                uint32_t q = p;
+                while (q < line_end && (source_buffer[q] == ' ' || source_buffer[q] == '\t')) ++q;
+                bool condition = q < line_end && source_buffer[q] != '0';
+                conditions[conditional_depth++] = {active, condition, false};
+                active = active && condition;
+            }
+            else if (equal(directive, "else")) {
+                if (!conditional_depth || conditions[conditional_depth - 1].had_else) return false;
+                Conditional& c = conditions[conditional_depth - 1];
+                c.had_else = true;
+                active = c.parent && !c.condition;
+            }
+            else if (equal(directive, "endif")) {
+                if (!conditional_depth) return false;
+                active = conditions[--conditional_depth].parent;
+            }
+            else if (equal(directive, "define") && active) {
+                uint32_t start = p;
+                while (p < line_end && identifier_char(source_buffer[p])) ++p;
+                uint32_t n = p - start;
+                if (!n || n >= sizeof(macros[0].name) || (p < line_end && source_buffer[p] == '(')) return false;
+                char name[64];
+                for (uint32_t i = 0; i < n; ++i) name[i] = source_buffer[start + i];
+                name[n] = 0;
+                int existing = find_macro(name);
+                uint32_t index;
+                if (existing >= 0) index = uint32_t(existing);
+                else {
+                    if (macro_count >= MAX_MACROS) return false;
+                    index = macro_count++;
+                }
+                Macro& m = macros[index];
+                for (uint32_t i = 0; i <= n; ++i) m.name[i] = name[i];
+                while (p < line_end && (source_buffer[p] == ' ' || source_buffer[p] == '\t')) ++p;
+                uint32_t value_len = line_end - p;
+                if (value_len >= sizeof(m.value)) return false;
+                if (!value_len) { m.value[0] = '1'; m.value[1] = 0; }
+                else {
+                    for (uint32_t i = 0; i < value_len; ++i) m.value[i] = source_buffer[p + i];
+                    m.value[value_len] = 0;
+                }
+                m.active = true;
+            }
+            else if (equal(directive, "undef") && active) {
+                uint32_t start = p;
+                while (p < line_end && identifier_char(source_buffer[p])) ++p;
+                if (p > start && p - start < 64) {
+                    char name[64];
+                    uint32_t n = p - start;
+                    for (uint32_t i = 0; i < n; ++i) name[i] = source_buffer[start + i];
+                    name[n] = 0;
+                    int index = find_macro(name);
+                    if (index >= 0) macros[index].active = false;
+                }
+            }
+            else if (equal(directive, "pragma") && active) {
+                // Pragmas are intentionally ignored by this freestanding subset.
+            }
+            else if (!equal(directive, "define") && !equal(directive, "undef") &&
+                     !equal(directive, "ifdef") && !equal(directive, "ifndef") &&
+                     !equal(directive, "if") && !equal(directive, "else") &&
+                     !equal(directive, "endif") && !equal(directive, "pragma")) {
+                // #include and function-like macros need filesystem/token-paste
+                // semantics that this single-file compiler does not yet expose.
+                return false;
+            }
+        }
+        else if (active) {
+            uint32_t i = line_start;
+            while (i < line_end) {
+                char c = source_buffer[i];
+                if (block_comment) {
+                    if (c == '*' && i + 1 < line_end && source_buffer[i + 1] == '/') {
+                        if (!append_preprocessed(output, source_buffer + i, 2)) return false;
+                        i += 2; block_comment = false; continue;
+                    }
+                    if (!append_preprocessed(output, source_buffer + i, 1)) return false;
+                    ++i; continue;
+                }
+                if (c == '/' && i + 1 < line_end && source_buffer[i + 1] == '*') {
+                    if (!append_preprocessed(output, source_buffer + i, 2)) return false;
+                    i += 2; block_comment = true; continue;
+                }
+                if (c == '/' && i + 1 < line_end && source_buffer[i + 1] == '/') {
+                    if (!append_preprocessed(output, source_buffer + i, line_end - i)) return false;
+                    i = line_end; continue;
+                }
+                if (c == '"' || c == '\'') {
+                    char quote = c;
+                    uint32_t start = i++;
+                    while (i < line_end) {
+                        if (source_buffer[i] == '\\' && i + 1 < line_end) { i += 2; continue; }
+                        if (source_buffer[i++] == quote) break;
+                    }
+                    if (!append_preprocessed(output, source_buffer + start, i - start)) return false;
+                    continue;
+                }
+                if (identifier_start(c)) {
+                    uint32_t start = i++;
+                    while (i < line_end && identifier_char(source_buffer[i])) ++i;
+                    char name[64];
+                    uint32_t n = i - start;
+                    if (n < sizeof(name)) {
+                        for (uint32_t j = 0; j < n; ++j) name[j] = source_buffer[start + j];
+                        name[n] = 0;
+                        int macro = find_macro(name);
+                        if (macro >= 0) {
+                            const char* value = macros[macro].value;
+                            if (!append_macro_expansion(output, value, 0, macro)) return false;
+                        }
+                        else if (!append_preprocessed(output, source_buffer + start, n)) return false;
+                    }
+                    else if (!append_preprocessed(output, source_buffer + start, n)) return false;
+                    continue;
+                }
+                if (!append_preprocessed(output, source_buffer + i, 1)) return false;
+                ++i;
+            }
+        }
+
+        if (active && !append_preprocessed(output, "\n", 1)) return false;
+    }
+
+    if (conditional_depth)
+        return false;
+    preprocessed_buffer[output] = 0;
+    for (uint32_t i = 0; i <= output; ++i)
+        source_buffer[i] = preprocessed_buffer[i];
+    return true;
+}
+
 static bool lex_source() {
     token_count = 0;
 
@@ -271,19 +516,45 @@ static bool lex_source() {
         if (c >= '0' && c <= '9') {
             t.kind = TOK_NUMBER;
 
-            uint64_t value = 0;
-
-            while (source_buffer[i] >= '0' &&
-                   source_buffer[i] <= '9') {
-                uint32_t digit = source_buffer[i++] - '0';
-
-                if (value > (UINT64_MAX - digit) / 10)
-                    return false;
-
-                value = value * 10 + digit;
-                ++t.length;
+            uint32_t base = 10;
+            if (source_buffer[i] == '0' &&
+                (source_buffer[i + 1] == 'x' || source_buffer[i + 1] == 'X')) {
+                base = 16;
+                i += 2;
+            }
+            else if (source_buffer[i] == '0' &&
+                     (source_buffer[i + 1] == 'b' || source_buffer[i + 1] == 'B')) {
+                base = 2;
+                i += 2;
+            }
+            else if (source_buffer[i] == '0' &&
+                     source_buffer[i + 1] >= '0' && source_buffer[i + 1] <= '9') {
+                base = 8;
             }
 
+            uint32_t digits = 0;
+            uint64_t value = 0;
+            for (;;) {
+                char d = source_buffer[i];
+                uint32_t digit;
+                if (d >= '0' && d <= '9') digit = uint32_t(d - '0');
+                else if (d >= 'a' && d <= 'f') digit = uint32_t(d - 'a' + 10);
+                else if (d >= 'A' && d <= 'F') digit = uint32_t(d - 'A' + 10);
+                else break;
+                if (digit >= base) break;
+                if (value > (UINT64_MAX - digit) / base) return false;
+                value = value * base + digit;
+                ++i;
+                ++digits;
+            }
+            if (!digits) return false;
+
+            // C integer suffixes do not change the emitted 64-bit value.
+            while (source_buffer[i] == 'u' || source_buffer[i] == 'U' ||
+                   source_buffer[i] == 'l' || source_buffer[i] == 'L')
+                ++i;
+
+            t.length = i - t.position;
             t.value = value;
             continue;
         }
@@ -310,7 +581,32 @@ static bool lex_source() {
                     if (escaped == 'n') x = '\n';
                     else if (escaped == 'r') x = '\r';
                     else if (escaped == 't') x = '\t';
-                    else if (escaped == '0') x = 0;
+                    else if (escaped == 'v') x = '\v';
+                    else if (escaped == 'b') x = '\b';
+                    else if (escaped == 'f') x = '\f';
+                    else if (escaped == 'a') x = '\a';
+                    else if (escaped == '\n') continue;
+                    else if (escaped == 'x') {
+                        uint32_t hex = 0, count = 0;
+                        while (count < 2) {
+                            char h = source_buffer[i];
+                            uint32_t digit;
+                            if (h >= '0' && h <= '9') digit = uint32_t(h - '0');
+                            else if (h >= 'a' && h <= 'f') digit = uint32_t(h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F') digit = uint32_t(h - 'A' + 10);
+                            else break;
+                            hex = hex * 16 + digit;
+                            ++i; ++count;
+                        }
+                        if (!count) return false;
+                        x = char(hex);
+                    }
+                    else if (escaped >= '0' && escaped <= '7') {
+                        uint32_t oct = uint32_t(escaped - '0');
+                        for (uint32_t count = 1; count < 3 && source_buffer[i] >= '0' && source_buffer[i] <= '7'; ++count)
+                            oct = oct * 8 + uint32_t(source_buffer[i++] - '0');
+                        x = char(oct);
+                    }
                     else x = escaped;
                 }
 
@@ -526,6 +822,18 @@ struct StructInfo {
 static StructInfo structs[MAX_STRUCTS];
 static uint32_t struct_count;
 
+static constexpr uint32_t MAX_ENUM_VALUES = 256;
+struct EnumValue { char name[64]; int64_t value; };
+static EnumValue enum_values[MAX_ENUM_VALUES];
+static uint32_t enum_value_count;
+
+static int find_enum_value(const char* name) {
+    for (uint32_t i = 0; i < enum_value_count; ++i)
+        if (equal(enum_values[i].name, name))
+            return int(i);
+    return -1;
+}
+
 static int find_struct(const char* name) {
     for (uint32_t i = 0; i < struct_count; ++i)
         if (equal(structs[i].name, name))
@@ -583,6 +891,12 @@ static bool parse_type(uint8_t& type, uint8_t& element, uint8_t& struct_id) {
 
     if (!take("struct"))
         take("class");
+
+    if (take("enum")) {
+        if (is_identifier()) consume(); // optional enum tag
+        type = TYPE_INTEGER;
+        return true;
+    }
 
     if (take("void")) type = TYPE_VOID;
     else if (take("char")) type = TYPE_CHARACTER;
@@ -855,12 +1169,53 @@ static bool parse_struct_definition() {
     return require(";");
 }
 
+static bool parse_enum_definition() {
+    if (is_identifier())
+        consume(); // optional tag
+    if (!require("{"))
+        return false;
+
+    int64_t next_value = 0;
+    while (!take("}")) {
+        if (!is_identifier() || enum_value_count >= MAX_ENUM_VALUES)
+            return false;
+        Token name = consume();
+        EnumValue& value = enum_values[enum_value_count++];
+        token_name(value.name, name);
+        if (take("=")) {
+            bool negative = take("-");
+            if (tokens[token_index].kind != TOK_NUMBER)
+                return false;
+            uint64_t raw = consume().value;
+            value.value = negative ? -int64_t(raw) : int64_t(raw);
+            next_value = value.value + 1;
+        }
+        else {
+            value.value = next_value++;
+        }
+        if (take("}"))
+            break;
+        if (!require(","))
+            return false;
+        if (take("}"))
+            break;
+    }
+    return require(";");
+}
+
 static bool discover_functions() {
     function_count = 0;
     struct_count = 0;
+    enum_value_count = 0;
     token_index = 0;
 
     while (tokens[token_index].kind != TOK_END) {
+        if (take("enum")) {
+            if (!parse_enum_definition())
+                return false;
+            continue;
+        }
+
         if (take("struct") || take("class")) {
             if (!parse_struct_definition())
                 return false;
@@ -1460,8 +1815,10 @@ static uint32_t string_positions[MAX_STRINGS];
 static uint32_t string_offsets[MAX_STRINGS];
 static uint32_t string_lengths[MAX_STRINGS];
 static uint32_t string_count;
+static bool output_expression_mode;
 
 static uint32_t precedence() {
+    if (output_expression_mode && is("<<")) return 0;
     if (is("||")) return 2;
     if (is("&&")) return 3;
     if (is("|")) return 4;
@@ -1741,6 +2098,54 @@ static bool implicit_member(const char* name) {
     return member_access(current_struct, name) && postfix_loop();
 }
 
+static bool emit_string_expression(const Token& token) {
+    if (string_count >= MAX_STRINGS)
+        return false;
+
+    uint32_t begin = token.position + 1;
+    uint32_t end = token.position + token.length - 1;
+    uint32_t offset = string_used;
+
+    for (uint32_t i = begin; i < end; ++i) {
+        uint8_t c = uint8_t(source_buffer[i]);
+        if (c == '\\' && i + 1 < end) {
+            char escaped = source_buffer[++i];
+            if (escaped == 'n') c = '\n';
+            else if (escaped == 'r') c = '\r';
+            else if (escaped == 't') c = '\t';
+            else if (escaped == '0') c = 0;
+            else if (escaped == 'v') c = '\v';
+            else if (escaped == 'b') c = '\b';
+            else if (escaped == 'f') c = '\f';
+            else if (escaped == 'a') c = '\a';
+            else c = uint8_t(escaped);
+        }
+        if (string_used + 1 >= sizeof(string_data))
+            return false;
+        string_data[string_used++] = c;
+    }
+
+    if (string_used >= sizeof(string_data))
+        return false;
+    string_data[string_used++] = 0;
+
+    uint32_t index = string_count++;
+    string_offsets[index] = offset;
+    string_lengths[index] = string_used - offset;
+
+    // lea rax, [rip + string]
+    emitter->byte(0x48);
+    emitter->byte(0x8D);
+    emitter->byte(0x05);
+    string_positions[index] = emitter->size;
+    emitter->dword(0);
+
+    expr_type = TYPE_POINTER;
+    expr_element = TYPE_CHARACTER;
+    expr_struct = NO_STRUCT;
+    return !emitter->failed;
+}
+
 static bool primary_expression() {
     expr_type = TYPE_INTEGER;
     expr_element = TYPE_VOID;
@@ -1759,8 +2164,10 @@ static bool primary_expression() {
         return true;
     }
 
-    if (tokens[token_index].kind == TOK_STRING)
-        return false;
+    if (tokens[token_index].kind == TOK_STRING) {
+        Token string = consume();
+        return emit_string_expression(string);
+    }
 
     if (!is_identifier())
         return false;
@@ -1774,6 +2181,15 @@ static bool primary_expression() {
 
     if (token_is(name, "false")) {
         emit_mov_rax(0);
+        return true;
+    }
+
+    char constant_name[64];
+    token_name(constant_name, name);
+    int enum_index = find_enum_value(constant_name);
+    if (enum_index >= 0) {
+        emit_mov_rax(uint64_t(enum_values[enum_index].value));
+        expr_type = TYPE_INTEGER;
         return true;
     }
 
@@ -1829,6 +2245,112 @@ static bool primary_expression() {
 }
 
 static bool unary_expression() {
+    if (take("sizeof")) {
+        if (take("(")) {
+            bool looks_like_type = is("const") || is("unsigned") || is("signed") ||
+                is("char") || is("short") || is("int") || is("long") ||
+                is("bool") || is("void") || is("struct") || is("class");
+            if (!looks_like_type && is_identifier()) {
+                char candidate[64];
+                token_name(candidate, tokens[token_index]);
+                looks_like_type = find_struct(candidate) >= 0;
+            }
+
+            uint32_t size = 0;
+            if (looks_like_type) {
+                uint8_t type, element, struct_id;
+                if (!parse_type(type, element, struct_id))
+                    return false;
+                size = type == TYPE_POINTER ? 8 :
+                    type == TYPE_STRUCT ? structs[struct_id].size : element_size(type);
+            }
+            else if (is_identifier()) {
+                char name[64];
+                token_name(name, tokens[token_index]);
+                int index = find_variable(name);
+                if (index < 0) return false;
+                consume();
+                const Variable& v = variables[index];
+                size = v.type == TYPE_ARRAY
+                    ? pointee_size(v.element, v.struct_id) * v.count
+                    : v.type == TYPE_STRUCT ? structs[v.struct_id].size
+                    : element_size(v.type);
+            }
+            else {
+                return false;
+            }
+            if (!require(")")) return false;
+            emit_mov_rax(size);
+            expr_type = TYPE_LONG;
+            expr_element = TYPE_VOID;
+            expr_struct = NO_STRUCT;
+            return true;
+        }
+
+        if (!is_identifier())
+            return false;
+        char name[64];
+        token_name(name, tokens[token_index]);
+        int index = find_variable(name);
+        if (index < 0)
+            return false;
+        consume();
+        const Variable& v = variables[index];
+        uint32_t size = v.type == TYPE_ARRAY
+            ? pointee_size(v.element, v.struct_id) * v.count
+            : v.type == TYPE_STRUCT ? structs[v.struct_id].size
+            : element_size(v.type);
+        emit_mov_rax(size);
+        expr_type = TYPE_LONG;
+        expr_element = TYPE_VOID;
+        expr_struct = NO_STRUCT;
+        return true;
+    }
+
+    // Scalar C-style casts, e.g. (char)x and (int*)p.
+    if (is("(") && token_index + 1 < token_count) {
+        const Token& next = tokens[token_index + 1];
+        bool type_start = token_is(next, "const") || token_is(next, "unsigned") ||
+            token_is(next, "signed") || token_is(next, "char") ||
+            token_is(next, "short") || token_is(next, "int") ||
+            token_is(next, "long") || token_is(next, "bool") ||
+            token_is(next, "void") || token_is(next, "struct") ||
+            token_is(next, "class");
+        if (!type_start && next.kind == TOK_IDENTIFIER) {
+            char candidate[64];
+            token_name(candidate, next);
+            type_start = find_struct(candidate) >= 0;
+        }
+        if (type_start) {
+            ++token_index;
+            uint8_t cast_type, cast_element, cast_struct;
+            if (!parse_type(cast_type, cast_element, cast_struct) ||
+                !require(")") || !unary_expression())
+                return false;
+            if (cast_type == TYPE_CHARACTER) {
+                emitter->byte(0x48); emitter->byte(0x0F); emitter->byte(0xBE); emitter->byte(0xC0);
+            }
+            else if (cast_type == TYPE_SHORT) {
+                emitter->byte(0x48); emitter->byte(0x0F); emitter->byte(0xBF); emitter->byte(0xC0);
+            }
+            else if (cast_type == TYPE_INTEGER) {
+                emitter->byte(0x48); emitter->byte(0x63); emitter->byte(0xC0);
+            }
+            else if (cast_type == TYPE_BOOLEAN) {
+                emit_test_rax();
+                emitter->byte(0x0F); emitter->byte(0x95); emitter->byte(0xC0);
+                emitter->byte(0x48); emitter->byte(0x0F); emitter->byte(0xB6); emitter->byte(0xC0);
+            }
+            else if (cast_type == TYPE_STRUCT || cast_type == TYPE_VOID) {
+                return false;
+            }
+            expr_type = cast_type;
+            expr_element = cast_element;
+            expr_struct = cast_struct;
+            return !emitter->failed;
+        }
+    }
+
     if (take("+"))
         return unary_expression();
 
@@ -2173,6 +2695,26 @@ static bool expression(uint32_t minimum) {
         }
     }
 
+    if (minimum <= 1 && take("?")) {
+        emit_test_rax();
+        uint32_t otherwise = emitter->conditional_jump(0x84);
+        if (!expression(1) || !require(":"))
+            return false;
+        uint8_t true_type = expr_type;
+        uint8_t true_element = expr_element;
+        uint8_t true_struct = expr_struct;
+        uint32_t done = emitter->jump(0xE9);
+        emitter->patch(otherwise, emitter->size);
+        if (!expression(1))
+            return false;
+        emitter->patch(done, emitter->size);
+        if (expr_type != true_type || expr_element != true_element || expr_struct != true_struct) {
+            expr_type = TYPE_INTEGER;
+            expr_element = TYPE_VOID;
+            expr_struct = NO_STRUCT;
+        }
+    }
+
     return !emitter->failed;
 }
 
@@ -2207,6 +2749,61 @@ static bool declaration(bool semicolon = true) {
             return false;
 
         zero_storage(uint32_t(array));
+
+        if (take("=")) {
+            const Variable& v = variables[array];
+            uint32_t unit = pointee_size(type, struct_id);
+            uint32_t initialized = 0;
+
+            if (tokens[token_index].kind == TOK_STRING) {
+                if (type != TYPE_CHARACTER)
+                    return false;
+                Token literal = consume();
+                uint32_t begin = literal.position + 1;
+                uint32_t end = literal.position + literal.length - 1;
+                for (uint32_t i = begin; i < end; ++i) {
+                    uint8_t value = uint8_t(source_buffer[i]);
+                    if (value == '\\' && i + 1 < end) {
+                        char escaped = source_buffer[++i];
+                        if (escaped == 'n') value = '\n';
+                        else if (escaped == 'r') value = '\r';
+                        else if (escaped == 't') value = '\t';
+                        else if (escaped == '0') value = 0;
+                        else value = uint8_t(escaped);
+                    }
+                    if (initialized >= count)
+                        return false;
+                    emitter->byte(0xC6); emitter->byte(0x85);
+                    emitter->dword(uint32_t(v.displacement) + initialized * unit);
+                    emitter->byte(value);
+                    ++initialized;
+                }
+                if (initialized < count) {
+                    emitter->byte(0xC6); emitter->byte(0x85);
+                    emitter->dword(uint32_t(v.displacement) + initialized * unit);
+                    emitter->byte(0);
+                }
+            }
+            else if (take("{")) {
+                if (!take("}")) {
+                    for (;;) {
+                        if (initialized >= count || !expression())
+                            return false;
+                        emitter->byte(0x48); emitter->byte(0x8D); emitter->byte(0x95);
+                        emitter->dword(uint32_t(v.displacement) + initialized * unit);
+                        store_through_rdx(type);
+                        ++initialized;
+                        if (take("}")) break;
+                        if (!require(",")) return false;
+                        if (take("}")) break;
+                    }
+                }
+            }
+            else {
+                return false;
+            }
+        }
+
         return !semicolon || require(";");
     }
 
@@ -2271,6 +2868,55 @@ static bool block() {
     variable_count = old_variables;
 
     return true;
+}
+
+static void emit_print_string() {
+    // rax is a NUL-terminated char pointer. Compute its length, then write it.
+    emitter->byte(0x48); emitter->byte(0x89); emitter->byte(0xC7); // mov rdi,rax
+    emitter->byte(0x48); emitter->byte(0x89); emitter->byte(0xFE); // mov rsi,rdi
+    uint32_t loop = emitter->size;
+    emitter->byte(0x80); emitter->byte(0x3E); emitter->byte(0x00); // cmp byte [rsi],0
+    uint32_t done = emitter->conditional_jump(0x84);
+    emitter->byte(0x48); emitter->byte(0xFF); emitter->byte(0xC6); // inc rsi
+    emitter->patch(emitter->jump(0xE9), loop);
+    emitter->patch(done, emitter->size);
+    emitter->byte(0x48); emitter->byte(0x29); emitter->byte(0xFE); // sub rsi,rdi
+    emitter->byte(0xB8); emitter->dword(1); // write
+    emitter->byte(0xCD); emitter->byte(0x80);
+}
+
+static void emit_print_integer() {
+    // Signed decimal printer. Uses a 32-byte scratch area below rsp and
+    // volatile registers only, preserving the surrounding function frame.
+    emit_sub_rsp(32);
+    emitter->byte(0x48); emitter->byte(0x8D); emitter->byte(0x7C); emitter->byte(0x24); emitter->byte(0x1F); // lea rdi,[rsp+31]
+    emitter->byte(0xC6); emitter->byte(0x07); emitter->byte(0x00); // terminator
+    emitter->byte(0x45); emitter->byte(0x31); emitter->byte(0xDB); // xor r11d,r11d
+    emit_test_rax();
+    uint32_t nonnegative = emitter->conditional_jump(0x89); // jns
+    emitter->byte(0x41); emitter->byte(0xBB); emitter->dword(1); // mov r11d,1
+    emitter->byte(0x48); emitter->byte(0xF7); emitter->byte(0xD8); // neg rax
+    emitter->patch(nonnegative, emitter->size);
+    emitter->byte(0x41); emitter->byte(0xBA); emitter->dword(10); // mov r10d,10
+    uint32_t loop = emitter->size;
+    emitter->byte(0x48); emitter->byte(0x31); emitter->byte(0xD2); // xor rdx,rdx
+    emitter->byte(0x49); emitter->byte(0xF7); emitter->byte(0xF2); // div r10
+    emitter->byte(0x80); emitter->byte(0xC2); emitter->byte('0'); // add dl,'0'
+    emitter->byte(0x48); emitter->byte(0xFF); emitter->byte(0xCF); // dec rdi
+    emitter->byte(0x88); emitter->byte(0x17); // mov [rdi],dl
+    emit_test_rax();
+    uint32_t repeat = emitter->conditional_jump(0x85); // jnz
+    emitter->patch(repeat, loop);
+    emitter->byte(0x45); emitter->byte(0x85); emitter->byte(0xDB); // test r11d,r11d
+    uint32_t no_sign = emitter->conditional_jump(0x84); // jz
+    emitter->byte(0x48); emitter->byte(0xFF); emitter->byte(0xCF); // dec rdi
+    emitter->byte(0xC6); emitter->byte(0x07); emitter->byte('-'); // mov byte [rdi],'-'
+    emitter->patch(no_sign, emitter->size);
+    emitter->byte(0x48); emitter->byte(0x8D); emitter->byte(0x74); emitter->byte(0x24); emitter->byte(0x1F); // lea rsi,[rsp+31]
+    emitter->byte(0x48); emitter->byte(0x29); emitter->byte(0xFE); // sub rsi,rdi
+    emitter->byte(0xB8); emitter->dword(1); // write
+    emitter->byte(0xCD); emitter->byte(0x80);
+    emit_add_rsp(32);
 }
 
 static bool output_statement() {
@@ -2363,7 +3009,18 @@ static bool output_statement() {
             emitter->byte(0x80);
         }
         else {
-            return false;
+            // The expression parser stops before the next stream operator.
+            // This supports integers, characters, booleans, and string pointers
+            // (the latter are printed as numeric addresses for now).
+            output_expression_mode = true;
+            bool parsed = expression(1);
+            output_expression_mode = false;
+            if (!parsed)
+                return false;
+            if (expr_type == TYPE_POINTER && expr_element == TYPE_CHARACTER)
+                emit_print_string();
+            else
+                emit_print_integer();
         }
     }
 
@@ -2447,7 +3104,7 @@ static bool deref_assignment() {
 // struct/class, or an identifier naming a known struct.
 static bool starts_declaration() {
     if (is("int") || is("char") || is("long") || is("bool") ||
-        is("short") || is("void") || is("struct") || is("class"))
+        is("short") || is("void") || is("struct") || is("class") || is("enum"))
         return true;
 
     if (!is_identifier())
@@ -2717,8 +3374,71 @@ static bool statement() {
     if (is("cout"))
         return output_statement();
 
-    if (is("cin"))
-        return false;
+    if (take("cin")) {
+        if (!require(">>") || !is_identifier())
+            return false;
+        Token target = consume();
+        char name[64];
+        token_name(name, target);
+        int index = find_variable(name);
+        if (index < 0 || !require(";"))
+            return false;
+        const Variable& v = variables[index];
+        if (v.type == TYPE_ARRAY || v.type == TYPE_STRUCT || v.type == TYPE_POINTER || v.type == TYPE_VOID)
+            return false;
+
+        if (v.type == TYPE_CHARACTER || v.type == TYPE_BOOLEAN) {
+            // Read one key and store its low byte.
+            emitter->byte(0xB8); emitter->dword(2);
+            emitter->byte(0x31); emitter->byte(0xFF);
+            emitter->byte(0xCD); emitter->byte(0x80);
+        }
+        else {
+            // Read a signed decimal integer until Enter. The HYPER key-read
+            // syscall returns one character in rax, matching read_key().
+            emitter->byte(0x45); emitter->byte(0x31); emitter->byte(0xC0); // xor r8d,r8d
+            emitter->byte(0x45); emitter->byte(0x31); emitter->byte(0xC9); // xor r9d,r9d
+            uint32_t read_loop = emitter->size;
+            emitter->byte(0xB8); emitter->dword(2);
+            emitter->byte(0x31); emitter->byte(0xFF);
+            emitter->byte(0xCD); emitter->byte(0x80);
+            emitter->byte(0x3C); emitter->byte(10);
+            uint32_t newline = emitter->conditional_jump(0x84);
+            emitter->byte(0x3C); emitter->byte(13);
+            uint32_t carriage = emitter->conditional_jump(0x84);
+            emitter->byte(0x3C); emitter->byte('-');
+            uint32_t not_minus = emitter->conditional_jump(0x85);
+            emitter->byte(0x41); emitter->byte(0xB9); emitter->dword(1); // mov r9d,1
+            uint32_t next_char = emitter->jump(0xE9);
+            emitter->patch(not_minus, emitter->size);
+            emitter->byte(0x3C); emitter->byte(' ');
+            uint32_t not_space = emitter->conditional_jump(0x85);
+            emitter->patch(emitter->jump(0xE9), read_loop);
+            emitter->patch(not_space, emitter->size);
+            emitter->byte(0x3C); emitter->byte('0');
+            uint32_t below_digit = emitter->conditional_jump(0x82);
+            emitter->byte(0x3C); emitter->byte('9');
+            uint32_t above_digit = emitter->conditional_jump(0x87);
+            emitter->byte(0x2C); emitter->byte('0');
+            emitter->byte(0x48); emitter->byte(0x0F); emitter->byte(0xB6); emitter->byte(0xC0);
+            emitter->byte(0x4D); emitter->byte(0x6B); emitter->byte(0xC0); emitter->byte(10); // imul r8,r8,10
+            emitter->byte(0x49); emitter->byte(0x01); emitter->byte(0xC0); // add r8,rax
+            emitter->patch(emitter->jump(0xE9), read_loop);
+            uint32_t finish = emitter->size;
+            emitter->patch(newline, finish);
+            emitter->patch(carriage, finish);
+            emitter->patch(below_digit, finish);
+            emitter->patch(above_digit, finish);
+            emitter->patch(next_char, read_loop);
+            emitter->byte(0x45); emitter->byte(0x85); emitter->byte(0xC9); // test r9d,r9d
+            uint32_t positive = emitter->conditional_jump(0x84);
+            emitter->byte(0x49); emitter->byte(0xF7); emitter->byte(0xD8); // neg r8
+            emitter->patch(positive, emitter->size);
+            emitter->byte(0x4C); emitter->byte(0x89); emitter->byte(0xC0); // mov rax,r8
+        }
+        emit_store(v.displacement);
+        return !emitter->failed;
+    }
 
     if (starts_declaration())
         return declaration();
@@ -2822,13 +3542,14 @@ static bool compile_function(uint32_t index) {
 }
 
 static bool build_elf(uint64_t* output_size) {
-    if (!lex_source() || !discover_functions())
+    token_index = 0;
+    if (!preprocess_source() || !lex_source() || !discover_functions())
         return false;
 
     Emitter code = {
         elf_buffer + 0x1000,
         0,
-        ELF_CAP - 0x1000,
+        MAX_LOAD_SEGMENT,
         false
     };
 
@@ -2837,6 +3558,7 @@ static bool build_elf(uint64_t* output_size) {
     call_count = 0;
     string_count = 0;
     string_used = 0;
+    output_expression_mode = false;
     loop_count = 0;
 
     // Entry stub: call main, then exit(main_result).
@@ -2943,6 +3665,36 @@ static bool build_elf(uint64_t* output_size) {
     return true;
 }
 
+static void write_compile_error_location() {
+    if (!token_count || token_index >= token_count) {
+        write_text("\nLocation unavailable (lexer or token-table error).\n");
+        return;
+    }
+
+    uint32_t position = tokens[token_index].position;
+    uint32_t line = 1;
+    uint32_t column = 1;
+    for (uint32_t i = 0; i < position && source_buffer[i]; ++i) {
+        if (source_buffer[i] == '\n') { ++line; column = 1; }
+        else ++column;
+    }
+
+    write_text("\nAt line ");
+    write_number(line);
+    write_text(", column ");
+    write_number(column);
+    write_text(" near '");
+    if (tokens[token_index].kind == TOK_END) {
+        write_text("end of file");
+    }
+    else {
+        char name[64];
+        token_name(name, tokens[token_index]);
+        write_text(name);
+    }
+    write_text("'.\n");
+}
+
 static bool build_package(uint64_t elf_size, uint64_t* package_size) {
     if (elf_size + 64 > PACKAGE_CAP)
         return false;
@@ -3015,7 +3767,7 @@ void _start() {
         3,
         (uint64_t)source_path,
         (uint64_t)source_buffer,
-        SOURCE_CAP - 1
+        SOURCE_CAP
     );
 
     if (int64_t(bytes) < 0) {
@@ -3037,12 +3789,8 @@ void _start() {
     uint64_t elf_size = 0;
 
     if (!build_elf(&elf_size)) {
-        write_text(
-            "Compilation failed.\n"
-            "Unsupported syntax, invalid declaration, "
-            "unknown identifier, or code limit exceeded.\n"
-        );
-
+        write_text("Compilation failed: unsupported syntax, invalid declaration, unknown identifier, or code limit exceeded.");
+        write_compile_error_location();
         exit_program(3);
     }
 
