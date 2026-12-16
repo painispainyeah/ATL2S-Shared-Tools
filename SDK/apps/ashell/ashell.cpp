@@ -24,6 +24,10 @@ static uint8_t mouse_buttons = 0;
 static bool previous_left = false;
 static bool start_open = false;
 static bool dirty = true;
+static bool cursor_dirty = false;
+static bool clip_enabled = false;
+static int clip_x = 0, clip_y = 0, clip_w = 0, clip_h = 0;
+static int previous_cursor_x = 0, previous_cursor_y = 0;
 static int selected_file = -1;
 static char current_path[128] = "/";
 static char file_listing[1800];
@@ -36,8 +40,17 @@ static char terminal_output[256] = "TYPE HELP FOR COMMANDS.";
 
 static void rect(int x, int y, int w, int h, uint32_t color)
 {
-    if (w > 0 && h > 0)
-        a2_call(9, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, color);
+    if (w <= 0 || h <= 0) return;
+    if (clip_enabled)
+    {
+        int left = x > clip_x ? x : clip_x;
+        int top = y > clip_y ? y : clip_y;
+        int right = x + w < clip_x + clip_w ? x + w : clip_x + clip_w;
+        int bottom = y + h < clip_y + clip_h ? y + h : clip_y + clip_h;
+        x = left; y = top; w = right - left; h = bottom - top;
+        if (w <= 0 || h <= 0) return;
+    }
+    a2_call(9, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, color);
 }
 static void text(const char* s, int x, int y, uint32_t color = TEXT)
 {
@@ -359,7 +372,20 @@ static void render()
 {
     draw_desktop();
     for (int i=0;i<zcount;++i) draw_window(zorder[i]);
-    draw_taskbar(); draw_start_menu(); draw_cursor(); dirty=false;
+    draw_taskbar(); draw_start_menu(); draw_cursor(); dirty=false; cursor_dirty=false;
+}
+static void render_cursor_update()
+{
+    clip_enabled = true;
+    clip_x = previous_cursor_x - 1;
+    clip_y = previous_cursor_y - 1;
+    clip_w = 14; clip_h = 21;
+    draw_desktop();
+    for (int i=0;i<zcount;++i) draw_window(zorder[i]);
+    draw_taskbar(); draw_start_menu();
+    clip_enabled = false;
+    draw_cursor();
+    cursor_dirty = false;
 }
 static void file_open_selected()
 {
@@ -560,12 +586,15 @@ static void mouse_down()
 }
 static void mouse_move(int dx,int dy)
 {
+    previous_cursor_x = mouse_x; previous_cursor_y = mouse_y;
     mouse_x+=scaled_mouse_delta(dx,false); mouse_y+=scaled_mouse_delta(dy,true);
     if (mouse_x<0) mouse_x=0; if (mouse_y<0) mouse_y=0;
     if (mouse_x>=(int)sw) mouse_x=(int)sw-1;
     if (mouse_y>=(int)sh) mouse_y=(int)sh-1;
+    bool moved_window = false;
     if (drag_window>=0 && (mouse_buttons&1))
     {
+        moved_window = true;
         Window& w=windows[drag_window];
         if (resizing)
         {
@@ -582,7 +611,8 @@ static void mouse_move(int dx,int dy)
             if (w.y+w.h>(int)sh-34) w.y=(int)sh-34-w.h;
         }
     }
-    dirty=true;
+    if (moved_window) dirty=true;
+    else cursor_dirty=true;
 }
 
 extern "C" [[noreturn]] void _start()
@@ -616,6 +646,7 @@ extern "C" [[noreturn]] void _start()
         const uint8_t key=(uint8_t)a2_call(12);
         if (key) handle_key(key);
         if (dirty) render();
+        else if (cursor_dirty) render_cursor_update();
         asm volatile("pause");
     }
 }
