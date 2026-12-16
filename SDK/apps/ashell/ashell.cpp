@@ -122,6 +122,7 @@ static Window windows[W_COUNT] = {
 static int zorder[W_COUNT], zcount = 0, active = -1;
 static int drag_window = -1, drag_dx = 0, drag_dy = 0;
 static bool resizing = false;
+static bool adjusting_sensitivity = false;
 
 static uint32_t mouse_sensitivity = 200;
 static bool mouse_acceleration = true;
@@ -603,6 +604,7 @@ static void mouse_down()
             int position=mouse_x-(cx+22); if (position<0) position=0;
             if (position>cw-44) position=cw-44;
             mouse_sensitivity=50u+(uint32_t)(position*450/(cw-44));
+            adjusting_sensitivity=true;
             save_settings();
         }
         else if (mouse_y>=cy+120 && mouse_y<=cy+160) { mouse_acceleration=!mouse_acceleration; save_settings(); }
@@ -627,6 +629,16 @@ static void mouse_move(int dx,int dy)
     if (mouse_x>=(int)sw) mouse_x=(int)sw-1;
     if (mouse_y>=(int)sh) mouse_y=(int)sh-1;
     bool moved_window = false;
+    if (adjusting_sensitivity && (mouse_buttons&1) && active==W_SETTINGS)
+    {
+        Window& w=windows[W_SETTINGS];
+        const int cx=w.x+7, cw=w.w-14;
+        int position=mouse_x-(cx+22);
+        if (position<0) position=0;
+        if (position>cw-44) position=cw-44;
+        const uint32_t next=50u+(uint32_t)(position*450/(cw-44));
+        if (next!=mouse_sensitivity) { mouse_sensitivity=next; save_settings(); dirty=true; }
+    }
     if (drag_window>=0 && (mouse_buttons&1))
     {
         moved_window = true;
@@ -681,7 +693,7 @@ extern "C" [[noreturn]] void _start()
             mouse_move(dx,dy);
             const bool left=(mouse_buttons&1)!=0;
             if (left && !previous_left) mouse_down();
-            if (!left && previous_left) { drag_window=-1; resizing=false; }
+            if (!left && previous_left) { drag_window=-1; resizing=false; adjusting_sensitivity=false; }
             previous_left=left;
         }
         const uint8_t key=(uint8_t)a2_call(12);
