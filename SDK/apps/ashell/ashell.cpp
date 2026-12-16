@@ -330,7 +330,7 @@ static void draw_window(int kind)
         text("MOUSE AND DESKTOP",cx+18,cy+16,BLACK);
         text("POINTER SPEED",cx+22,cy+52,BLACK);
         rect(cx+22,cy+78,cw-44,8,0x808080);
-        const int sx=cx+22+(int)(mouse_sensitivity-50)*(cw-44)/250;
+        const int sx=cx+22+(int)(mouse_sensitivity-50)*(cw-44)/450;
         rect(sx-4,cy+70,8,24,NAVY);
         char value[8];
         value[0]=(char)('0'+(mouse_sensitivity/100));
@@ -406,7 +406,8 @@ static void render_cursor_update()
     clip_enabled = true;
     clip_x = previous_cursor_x - 1;
     clip_y = previous_cursor_y - 1;
-    clip_w = 14; clip_h = 21;
+    clip_w = large_cursor ? 24 : 14;
+    clip_h = large_cursor ? 39 : 21;
     draw_desktop();
     for (int i=0;i<zcount;++i) draw_window(zorder[i]);
     draw_taskbar(); draw_start_menu();
