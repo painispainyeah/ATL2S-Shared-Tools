@@ -523,6 +523,9 @@ static void mouse_move(int dx, int dy)
 
 extern "C" [[noreturn]] void _start()
 {
+    // Register A-Shell as the kernel compositor/desktop owner before any
+    // graphical surface is allocated or any other app can be launched.
+    a2_call(31);
     screen_width = (uint32_t)a2_call(13);
     screen_height = (uint32_t)a2_call(14);
     if (screen_width < 640) screen_width = 640;
