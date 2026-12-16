@@ -127,6 +127,11 @@ static void clear_history();
 
 static void append_character(char c)
 {
+    if (c == '\f')
+    {
+        clear_history();
+        return;
+    }
     if (c == '\r') return;
     if (c == '\n')
     {
