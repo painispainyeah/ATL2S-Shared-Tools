@@ -45,6 +45,7 @@ static char directory_listing[DIRECTORY_LIST_CAPACITY];
 static char app_directory[256];
 static char expected_filename[APP_NAME_CAPACITY + 8];
 static char launch_output[256];
+static char launch_status[96];
 
 struct DrawCommand
 {
@@ -243,8 +244,9 @@ static void refresh_apps()
     scroll_offset = 0;
     for (unsigned i = 0; i < MAX_APPS; ++i) app_names[i][0] = 0;
 
-    // Terminal is a system application and is pinned even when /src is empty.
-    string_copy(app_names[app_count++], APP_NAME_CAPACITY, "terminal");
+    // The Start menu is populated exclusively from installed A2EX packages.
+    // No application is pinned: even system apps must exist under /src.
+    launch_status[0] = 0;
     for (unsigned i = 0; i < sizeof(root_listing); ++i) root_listing[i] = 0;
 
     const uint64_t result = a2_call(
@@ -324,9 +326,9 @@ static bool process_was_running(
     return false;
 }
 
-static void configure_launched_window(const char* app_name,
-                                      const ProcessInfo* before,
-                                      uint64_t before_count)
+static bool configure_launched_window(const char* app_name,
+                                       const ProcessInfo* before,
+                                       uint64_t before_count)
 {
     ProcessInfo after[16] = {};
     const uint64_t after_count = a2_call(
@@ -344,7 +346,7 @@ static void configure_launched_window(const char* app_name,
         }
     }
 
-    if (!new_pid) return;
+    if (!new_pid) return false;
 
     // Leave room for the compositor's title bar and borders. The client
     // surface is deliberately smaller than the physical display.
@@ -392,8 +394,10 @@ static void configure_launched_window(const char* app_name,
     // Syscall 32 is restricted to the registered desktop process. It
     // allocates/resizes the new process's private surface and assigns its
     // window frame. Syscall 35 transfers keyboard focus to that process.
-    if (a2_call(32, new_pid, (uint64_t)&config) == 0)
-        a2_call(35, new_pid);
+    if (a2_call(32, new_pid, (uint64_t)&config) != 0)
+        return false;
+
+    return a2_call(35, new_pid) == 0;
 }
 
 static void launch_selected_app()
@@ -406,19 +410,34 @@ static void launch_selected_app()
     );
 
     launch_output[0] = 0;
-    // The kernel shell's generic resolver launches /src/NAME/NAME.a2ex as
-    // an independent process. This keeps A2EX validation in one place.
-    a2_call(
+    launch_output[sizeof(launch_output) - 1] = 0;
+
+    // Syscall 17 resolves /src/NAME/NAME.a2ex, validates the A2EX package,
+    // and creates the process. Keep its captured diagnostics instead of
+    // silently closing the menu when the package is missing or invalid.
+    const uint64_t output_length = a2_call(
         17,
         (uint64_t)app_names[selected_app],
         (uint64_t)launch_output,
         sizeof(launch_output)
     );
+    (void)output_length;
+    launch_output[sizeof(launch_output) - 1] = 0;
 
-    configure_launched_window(
-        app_names[selected_app], before, before_count
-    );
+    if (!configure_launched_window(
+            app_names[selected_app], before, before_count))
+    {
+        if (launch_output[0])
+            string_copy(launch_status, sizeof(launch_status), launch_output);
+        else
+            string_copy(launch_status, sizeof(launch_status),
+                        "Launch failed: no process/window was created.");
+        start_open = true;
+        dirty = true;
+        return;
+    }
 
+    launch_status[0] = 0;
     start_open = false;
     dirty = true;
 }
@@ -503,6 +522,9 @@ static void draw_start_menu()
             );
         }
     }
+
+    if (launch_status[0])
+        draw_text(launch_status, x + 72, top + height - 46, COLOR_BLACK);
 
     rect(x + 62, top + height - 28, width - 70, 1, COLOR_SHADOW);
     draw_text("UP/DOWN scroll   ENTER launch", x + 72, top + height - 20, COLOR_SHADOW);
