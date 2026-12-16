@@ -682,13 +682,12 @@ extern "C" [[noreturn]] void _start()
             previous_left = left;
         }
 
-        // The terminal owns keyboard input while it is open. Do not let the
-        // desktop shell race it for characters from the global PS/2 queue.
-        if (a2_call(26) == 0)
-        {
-            const uint8_t key = (uint8_t)a2_call(12);
-            if (key) handle_key(key);
-        }
+        // A-Shell remains the physical keyboard poller. Syscall 12 routes
+        // keys to the focused application and returns zero when it has done so.
+        // Stopping this poll while a terminal exists would deadlock input:
+        // the terminal reads its private queue, which only this poller fills.
+        const uint8_t key = (uint8_t)a2_call(12);
+        if (key) handle_key(key);
 
         if (dirty) render();
         else if (cursor_dirty) render_cursor_update();
