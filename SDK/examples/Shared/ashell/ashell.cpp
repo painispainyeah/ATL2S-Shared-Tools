@@ -325,7 +325,7 @@ static void draw_taskbar()
         y + 5,
         START_BUTTON_WIDTH,
         START_BUTTON_HEIGHT,
-        "ATL2S  Start",
+        "START",
         start_open
     );
 
