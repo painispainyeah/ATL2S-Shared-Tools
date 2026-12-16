@@ -12,7 +12,7 @@ A-Shell is an experimental freestanding Ring 3 desktop application for ATL2S HYP
 - Settings are persisted in `/A-SHELL.CFG` on A2FS.
 - Explorer view backed by A2FS directory listing, file open, and directory navigation.
 - Notepad with A2FS open/save (`Ctrl+O` / `Ctrl+S`).
-- Built-in desktop terminal window with `HELP`, `DIR`, `CLS`, `VER`, and `EXIT`, accessible from both the desktop and Start menu.
+- Built-in desktop terminal window bridged to the native ATL2S HYPER shell through syscall 17. Native shell commands such as `help`, `ls`, `pwd`, `cd`, `mkdir`, `read`, `write`, `cpy`, `a2fs`, `halt`, and `reboot` execute through the kernel shell parser; `CLS`/`CLEAR` clear the terminal and `EXIT` closes its window. Multiline command output is displayed with scrolling.
 - Control Panel and About windows.
 - Keyboard shortcuts: Esc closes the active window, Tab cycles windows, and Ctrl+Q closes Notepad.
 
