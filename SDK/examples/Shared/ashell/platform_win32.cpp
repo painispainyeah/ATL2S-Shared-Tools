@@ -452,6 +452,8 @@ uint64_t a2_call(uint64_t number, uint64_t a, uint64_t b,
 
 int main()
 {
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    setvbuf(stderr, nullptr, _IONBF, 0);
     char executable[MAX_PATH] = {};
     GetModuleFileNameA(nullptr, executable, MAX_PATH);
     g_data_root = std::filesystem::path(executable).parent_path() / "runner-data";
