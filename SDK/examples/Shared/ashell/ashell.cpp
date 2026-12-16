@@ -53,6 +53,22 @@ struct DrawCommand
     char text[96];
 };
 
+struct WindowInfo
+{
+    uint64_t pid;
+    uint32_t x, y, width, height;
+    uint32_t flags;
+    uint32_t z_order;
+    char title[24];
+};
+
+static WindowInfo windows[16];
+static unsigned window_count = 0;
+static uint64_t dragging_pid = 0;
+static int drag_offset_x = 0;
+static int drag_offset_y = 0;
+static uint32_t refresh_counter = 0;
+
 static DrawCommand draw_commands[DRAW_COMMAND_CAPACITY];
 static unsigned draw_command_count = 0;
 
@@ -90,7 +106,7 @@ static bool string_equal(const char* a, const char* b)
 static void flush_draw_commands()
 {
     if (!draw_command_count) return;
-    a2_call(18, (uint64_t)draw_commands, draw_command_count);
+    a2_call(23, (uint64_t)draw_commands, draw_command_count);
     draw_command_count = 0;
 }
 
@@ -291,6 +307,14 @@ static void keep_selection_visible()
     if (scroll_offset < 0) scroll_offset = 0;
 }
 
+static void refresh_windows()
+{
+    window_count = 0;
+    const uint64_t result = a2_call(25, (uint64_t)windows, 16);
+    if (static_cast<int64_t>(result) < 0) return;
+    window_count = result > 16 ? 16 : (unsigned)result;
+}
+
 static void launch_selected_app()
 {
     if (selected_app < 0 || (unsigned)selected_app >= app_count) return;
@@ -306,6 +330,7 @@ static void launch_selected_app()
     );
 
     start_open = false;
+    refresh_windows();
     dirty = true;
 }
 
@@ -403,7 +428,7 @@ static void render()
     draw_start_menu();
     draw_cursor();
     flush_draw_commands();
-    a2_call(16);
+    a2_call(24);
     dirty = false;
     cursor_dirty = false;
 }
@@ -440,29 +465,68 @@ static void mouse_down()
         return;
     }
 
-    if (!start_open) return;
-
-    const int top = menu_top();
-    const int x = 4;
-    const int row_top = top + 64;
-    const int rows = visible_app_rows();
-    const int menu_right = x + (int)MENU_WIDTH;
-
-    if (mouse_x >= x + 64 && mouse_x < menu_right - 6 &&
-        mouse_y >= row_top && mouse_y < row_top + rows * 30)
+    if (start_open)
     {
-        const int row = (mouse_y - row_top) / 30;
-        const int index = scroll_offset + row;
-        if (index >= 0 && (unsigned)index < app_count)
+        const int top = menu_top();
+        const int x = 4;
+        const int row_top = top + 64;
+        const int rows = visible_app_rows();
+        const int menu_right = x + (int)MENU_WIDTH;
+
+        if (mouse_x >= x + 64 && mouse_x < menu_right - 6 &&
+            mouse_y >= row_top && mouse_y < row_top + rows * 30)
         {
-            selected_app = index;
-            launch_selected_app();
-            return;
+            const int row = (mouse_y - row_top) / 30;
+            const int index = scroll_offset + row;
+            if (index >= 0 && (unsigned)index < app_count)
+            {
+                selected_app = index;
+                launch_selected_app();
+                return;
+            }
         }
+
+        start_open = false;
+        dirty = true;
+        return;
     }
 
-    start_open = false;
-    dirty = true;
+    refresh_windows();
+    // Pick the topmost visible application window.
+    int best = -1;
+    for (unsigned i = 0; i < window_count; ++i)
+    {
+        if ((windows[i].flags & 5u) != 1u) continue; // visible, not desktop
+        if (mouse_x < (int)windows[i].x ||
+            mouse_x >= (int)(windows[i].x + windows[i].width) ||
+            mouse_y < (int)windows[i].y ||
+            mouse_y >= (int)(windows[i].y + windows[i].height + 26))
+            continue;
+        if (best < 0 || windows[i].z_order > windows[best].z_order)
+            best = (int)i;
+    }
+
+    if (best >= 0)
+    {
+        WindowInfo& window = windows[best];
+        const int close_left = (int)(window.x + window.width - 24);
+        if (mouse_y < (int)window.y + 24 && mouse_x >= close_left)
+        {
+            a2_call(21, window.pid);
+            refresh_windows();
+            dirty = true;
+            return;
+        }
+
+        a2_call(26, window.pid, window.x, window.y, 3);
+        if (mouse_y < (int)window.y + 24)
+        {
+            dragging_pid = window.pid;
+            drag_offset_x = mouse_x - (int)window.x;
+            drag_offset_y = mouse_y - (int)window.y;
+        }
+        dirty = true;
+    }
 }
 
 static void handle_key(uint8_t key)
@@ -510,7 +574,14 @@ static void mouse_move(int dx, int dy)
     if (mouse_x >= (int)screen_width) mouse_x = (int)screen_width - 1;
     if (mouse_y >= (int)screen_height) mouse_y = (int)screen_height - 1;
 
-    if (start_open) dirty = true;
+    if (dragging_pid && (mouse_buttons & 1))
+    {
+        a2_call(26, dragging_pid,
+                (uint32_t)(mouse_x - drag_offset_x),
+                (uint32_t)(mouse_y - drag_offset_y), 1);
+        dirty = true;
+    }
+    else if (start_open) dirty = true;
     else cursor_dirty = true;
 }
 
@@ -537,7 +608,14 @@ extern "C" [[noreturn]] void _start()
 
             const bool left = (mouse_buttons & 1) != 0;
             if (left && !previous_left) mouse_down();
+            if (!left) dragging_pid = 0;
             previous_left = left;
+        }
+
+        if (++refresh_counter >= 1000)
+        {
+            refresh_counter = 0;
+            refresh_windows();
         }
 
         const uint8_t key = (uint8_t)a2_call(12);
