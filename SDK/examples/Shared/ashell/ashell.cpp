@@ -470,12 +470,10 @@ static void draw_taskbar()
 }
 static void draw_cursor()
 {
-    const int scale = large_cursor ? 2 : 1;
-    rect(mouse_x,mouse_y,2*scale,18*scale,BLACK);
-    rect(mouse_x,mouse_y,10*scale,2*scale,BLACK);
-    rect(mouse_x+2*scale,mouse_y+3*scale,2*scale,9*scale,WHITE);
-    rect(mouse_x+4*scale,mouse_y+5*scale,2*scale,8*scale,WHITE);
-    rect(mouse_x+6*scale,mouse_y+7*scale,2*scale,6*scale,WHITE);
+    const uint64_t scale = large_cursor ? 2 : 1;
+    // HYPER draws the pointer as a framebuffer overlay. Moving it no longer
+    // requires repainting every desktop window and taskbar element.
+    a2_call(22, (uint32_t)mouse_x, (uint32_t)mouse_y, scale, 1);
 }
 static void render()
 {
@@ -494,9 +492,9 @@ static void render()
 }
 static void render_cursor_update()
 {
-    // Text rendering is not region-clipped by the kernel, so a partial
-    // cursor redraw can overwrite neighboring glyphs. Rebuild the full frame.
-    render();
+    draw_cursor();
+    a2_call(16);
+    cursor_dirty = false;
 }
 static void file_open_selected()
 {
