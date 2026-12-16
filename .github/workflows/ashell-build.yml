@@ -31,3 +31,9 @@ jobs:
         run: make -C SDK/examples/Shared/ashell PLATFORM=hyper
       - name: Package the built-in Terminal app
         run: make -C SDK/examples/Shared/terminal PLATFORM=hyper package
+      - name: Upload Terminal A2EX package
+        uses: actions/upload-artifact@v4
+        with:
+          name: atl2s-hyper-terminal
+          path: SDK/examples/Shared/terminal/build/hyper/terminal.a2ex
+          if-no-files-found: error
