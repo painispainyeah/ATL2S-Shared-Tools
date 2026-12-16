@@ -25,9 +25,6 @@ static bool previous_left = false;
 static bool start_open = false;
 static bool dirty = true;
 static bool cursor_dirty = false;
-static bool clip_enabled = false;
-static int clip_x = 0, clip_y = 0, clip_w = 0, clip_h = 0;
-static int previous_cursor_x = 0, previous_cursor_y = 0;
 static int selected_file = -1;
 static char current_path[128] = "/";
 static char file_listing[1800];
@@ -41,28 +38,11 @@ static char terminal_output[1024] = "ATL2S native shell bridge ready. TYPE HELP.
 static void rect(int x, int y, int w, int h, uint32_t color)
 {
     if (w <= 0 || h <= 0) return;
-    if (clip_enabled)
-    {
-        int left = x > clip_x ? x : clip_x;
-        int top = y > clip_y ? y : clip_y;
-        int right = x + w < clip_x + clip_w ? x + w : clip_x + clip_w;
-        int bottom = y + h < clip_y + clip_h ? y + h : clip_y + clip_h;
-        x = left; y = top; w = right - left; h = bottom - top;
-        if (w <= 0 || h <= 0) return;
-    }
     a2_call(9, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, color);
 }
 static void text(const char* s, int x, int y, uint32_t color = TEXT)
 {
     if (!s) return;
-    if (clip_enabled)
-    {
-        unsigned chars = 0; while (s[chars]) ++chars;
-        const int text_right = x + (int)chars * 8;
-        if (text_right <= clip_x || x >= clip_x + clip_w ||
-            y + 16 <= clip_y || y >= clip_y + clip_h)
-            return;
-    }
     a2_call(10, (uint64_t)s, (uint32_t)x, (uint32_t)y, color);
 }
 static unsigned slen(const char* s)
@@ -448,21 +428,22 @@ static void render()
 {
     draw_desktop();
     for (int i=0;i<zcount;++i) draw_window(zorder[i]);
-    draw_taskbar(); draw_start_menu(); draw_cursor(); dirty=false; cursor_dirty=false;
+    draw_taskbar();
+    draw_start_menu();
+    draw_cursor();
+
+    // All drawing syscalls update the kernel backbuffer. Present only after
+    // the complete frame has been composed to avoid exposing partial redraws.
+    a2_call(16);
+
+    dirty = false;
+    cursor_dirty = false;
 }
 static void render_cursor_update()
 {
-    clip_enabled = true;
-    clip_x = previous_cursor_x - 1;
-    clip_y = previous_cursor_y - 1;
-    clip_w = large_cursor ? 24 : 14;
-    clip_h = large_cursor ? 39 : 21;
-    draw_desktop();
-    for (int i=0;i<zcount;++i) draw_window(zorder[i]);
-    draw_taskbar(); draw_start_menu();
-    clip_enabled = false;
-    draw_cursor();
-    cursor_dirty = false;
+    // Text rendering is not region-clipped by the kernel, so a partial
+    // cursor redraw can overwrite neighboring glyphs. Rebuild the full frame.
+    render();
 }
 static void file_open_selected()
 {
@@ -691,7 +672,6 @@ static void mouse_down()
 }
 static void mouse_move(int dx,int dy)
 {
-    previous_cursor_x = mouse_x; previous_cursor_y = mouse_y;
     mouse_x+=scaled_mouse_delta(dx,false); mouse_y+=scaled_mouse_delta(dy,true);
     if (mouse_x<0) mouse_x=0; if (mouse_y<0) mouse_y=0;
     if (mouse_x>=(int)sw) mouse_x=(int)sw-1;
