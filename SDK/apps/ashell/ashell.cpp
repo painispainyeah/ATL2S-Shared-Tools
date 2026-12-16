@@ -620,7 +620,7 @@ static void mouse_move(int dx,int dy)
             if (w.y+w.h>(int)sh-34) w.y=(int)sh-34-w.h;
         }
     }
-    if (moved_window) dirty=true;
+    if (moved_window || start_open) dirty=true;
     else cursor_dirty=true;
 }
 
