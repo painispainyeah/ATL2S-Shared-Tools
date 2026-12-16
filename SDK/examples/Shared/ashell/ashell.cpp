@@ -20,7 +20,7 @@ static constexpr uint32_t START_BUTTON_WIDTH = 86;
 static constexpr uint32_t START_BUTTON_HEIGHT = 28;
 static constexpr uint32_t MENU_WIDTH = 330;
 static constexpr uint32_t MENU_MAX_HEIGHT = 440;
-static constexpr unsigned MAX_APPS = 64;
+static constexpr unsigned MAX_APPS = 128;
 static constexpr unsigned APP_NAME_CAPACITY = 52;
 static constexpr unsigned ROOT_LIST_CAPACITY = 4096;
 static constexpr unsigned DIRECTORY_LIST_CAPACITY = 4096;
@@ -273,7 +273,7 @@ static int menu_top()
 
 static int visible_app_rows()
 {
-    int rows = (menu_height() - 78) / 30;
+    int rows = (menu_height() - 96) / 30;
     return rows > 0 ? rows : 1;
 }
 
@@ -388,7 +388,7 @@ static void draw_start_menu()
     }
 
     rect(x + 62, top + height - 28, width - 70, 1, COLOR_SHADOW);
-    draw_text("Select an app to launch", x + 72, top + height - 20, COLOR_SHADOW);
+    draw_text("UP/DOWN scroll   ENTER launch", x + 72, top + height - 20, COLOR_SHADOW);
 }
 
 static void draw_cursor()
