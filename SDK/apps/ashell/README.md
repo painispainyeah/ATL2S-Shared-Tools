@@ -8,7 +8,6 @@ A-Shell is an experimental freestanding Ring 3 desktop application for ATL2S HYP
 - Window focus and z-order, minimize, maximize, close, drag, and resize.
 - PS/2 mouse and nonblocking keyboard input.
 - Adjustable pointer sensitivity (50%-500%) with a draggable slider, pointer acceleration, vertical-axis inversion, left/right button swapping, and a large-cursor option.
-- Mouse settings persist in `/A-SHELL.CFG` on A2FS.
 - A desktop Terminal shortcut opens the built-in terminal window directly.
 - Settings are persisted in `/A-SHELL.CFG` on A2FS.
 - Explorer view backed by A2FS directory listing, file open, and directory navigation.
