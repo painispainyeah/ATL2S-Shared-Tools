@@ -388,21 +388,22 @@ static void handle_key(uint8_t key)
             const uint64_t r=call(3,(uint64_t)note_path,(uint64_t)note,sizeof(note)-1);
             if (static_cast<int64_t>(r)>=0) { note_len=(unsigned)r; if (note_len>=sizeof(note)) note_len=sizeof(note)-1; note[note_len]=0; }
         }
+        else if (key==17) { close_window(W_NOTEPAD); return; }
         else if (key==8 || key==127) { if (note_len) note[--note_len]=0; }
-        else if (key==13) { append(note,sizeof(note),'\n'); note_len=slen(note); }
+        else if ((key==10 || key==13)) { append(note,sizeof(note),'\n'); note_len=slen(note); }
         else if (key>=32 && key<127) { append(note,sizeof(note),(char)key); note_len=slen(note); }
         dirty=true;
     }
     else if (active==W_TERMINAL)
     {
-        if (key==13) handle_terminal();
+        if ((key==10 || key==13)) handle_terminal();
         else if (key==8) { if (terminal_len) terminal_line[--terminal_len]=0; dirty=true; }
         else if (key>=32 && key<127 && terminal_len+1<sizeof(terminal_line))
         { terminal_line[terminal_len++]=(char)key; terminal_line[terminal_len]=0; dirty=true; }
     }
     else if (active==W_EXPLORER)
     {
-        if (key==13) file_open_selected();
+        if ((key==10 || key==13)) file_open_selected();
         else if (key==8)
         {
             unsigned n=slen(current_path);
