@@ -207,7 +207,7 @@ static void render()
         ? "FOREGROUND CLI APPLICATION"
         : "READY", 20, height - 20, COLOR_MUTED);
 
-    call(22, 0, 0, 1, 0);
+    // The desktop owns the global pointer overlay; do not hide it here.
     flush();
     call(16);
     dirty = false;
