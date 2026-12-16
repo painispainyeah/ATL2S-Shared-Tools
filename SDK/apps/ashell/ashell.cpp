@@ -279,7 +279,7 @@ static void draw_start_menu()
     const int y=(int)sh-306;
     rect(0,y,236,306,FACE); bevel(0,y,236,306,true);
     rect(4,y+4,34,298,NAVY); text("ATL2S",8,y+18,WHITE); text("HYPER",8,y+38,WHITE);
-    const char* items[]={"MY COMPUTER","NOTEPAD","TERMINAL","CONTROL PANEL","ABOUT A-SHELL","SHUT DOWN"};
+    const char* items[]={"MY COMPUTER","NOTEPAD","TERMINAL","CONTROL PANEL","ABOUT A-SHELL","EXIT A-SHELL"};
     for (int i=0;i<6;++i)
     {
         int iy=y+12+i*44;
