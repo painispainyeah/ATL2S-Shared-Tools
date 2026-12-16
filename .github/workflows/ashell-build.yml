@@ -12,6 +12,7 @@ on:
     paths:
       - "SDK/examples/Shared/ashell/**"
       - "SDK/examples/Shared/terminal/**"
+      - "SDK/examples/Shared/filemanager/**"
       - "formats/A2EX/**"
       - ".github/workflows/ashell-build.yml"
 
@@ -31,6 +32,14 @@ jobs:
         run: make -C SDK/examples/Shared/ashell PLATFORM=hyper
       - name: Package the built-in Terminal app
         run: make -C SDK/examples/Shared/terminal PLATFORM=hyper package
+      - name: Build File Manager
+        run: make -C SDK/examples/Shared/filemanager PLATFORM=hyper package
+      - name: Upload File Manager A2EX package
+        uses: actions/upload-artifact@v4
+        with:
+          name: atl2s-hyper-filemanager
+          path: SDK/examples/Shared/filemanager/build/hyper/filemanager.a2ex
+          if-no-files-found: error
       - name: Upload Terminal A2EX package
         uses: actions/upload-artifact@v4
         with:
