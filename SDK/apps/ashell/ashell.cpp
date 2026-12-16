@@ -54,7 +54,15 @@ static void rect(int x, int y, int w, int h, uint32_t color)
 }
 static void text(const char* s, int x, int y, uint32_t color = TEXT)
 {
-    if (s) a2_call(10, (uint64_t)s, (uint32_t)x, (uint32_t)y, color);
+    if (!s) return;
+    if (clip_enabled)
+    {
+        const int text_right = x + (int)slen(s) * 8;
+        if (text_right <= clip_x || x >= clip_x + clip_w ||
+            y + 16 <= clip_y || y >= clip_y + clip_h)
+            return;
+    }
+    a2_call(10, (uint64_t)s, (uint32_t)x, (uint32_t)y, color);
 }
 static unsigned slen(const char* s)
 {
