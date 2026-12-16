@@ -1,28 +1,46 @@
-CXX = x86_64-linux-gnu-g++
+PLATFORM ?= hyper
 A2EX_PACK ?= ../../../formats/A2EX/build/a2ex-pack
-BUILD := build
-CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -Wpedantic \
+BUILD := build/$(PLATFORM)
+
+CXXFLAGS_COMMON := -std=c++17 -O2 -Wall -Wextra -Wpedantic \
 	-ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector \
 	-fno-pic -fno-pie -fno-builtin -fno-unwind-tables \
 	-fno-asynchronous-unwind-tables -mno-red-zone -mno-mmx \
 	-mno-sse -mno-sse2 -mcmodel=small
-LDFLAGS := -nostdlib -static -no-pie -Wl,-Ttext-segment=0x40000000 \
-	-Wl,-e,_start -Wl,--build-id=none
+
+ifeq ($(PLATFORM),hyper)
+CXX = x86_64-linux-gnu-g++
+ARCH_FLAGS := -m64
+A2EX_ARCH := hyper
+else ifeq ($(PLATFORM),square)
+CXX = i686-linux-gnu-g++
+ARCH_FLAGS := -m32
+A2EX_ARCH := square
+else
+$(error Unsupported PLATFORM '$(PLATFORM)'; use hyper or square)
+endif
+
+CXXFLAGS := $(CXXFLAGS_COMMON) $(ARCH_FLAGS)
+LDFLAGS := $(ARCH_FLAGS) -nostdlib -static -no-pie \
+	-Wl,-Ttext-segment=0x40000000 -Wl,-e,_start -Wl,--build-id=none
 
 .PHONY: all package clean
-all: $(BUILD)/ashell-hyper.elf
+all: $(BUILD)/ashell-$(PLATFORM).elf
 
 $(BUILD):
 	mkdir -p $@
 
-$(BUILD)/ashell.o: ashell.cpp | $(BUILD)
+$(BUILD)/ashell.o: ashell.cpp platform.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/ashell-hyper.elf: $(BUILD)/ashell.o
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< -o $@
+$(BUILD)/platform.o: platform_$(PLATFORM).cpp platform.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-package: $(BUILD)/ashell-hyper.elf
-	$(A2EX_PACK) --arch hyper $< $(BUILD)/ashell.a2ex
+$(BUILD)/ashell-$(PLATFORM).elf: $(BUILD)/ashell.o $(BUILD)/platform.o
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ -o $@
+
+package: $(BUILD)/ashell-$(PLATFORM).elf
+	$(A2EX_PACK) --arch $(A2EX_ARCH) $< $(BUILD)/ashell-$(PLATFORM).a2ex
 
 clean:
-	rm -rf $(BUILD)
+	rm -rf build
