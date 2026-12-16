@@ -5,7 +5,7 @@ BUILD := build/$(PLATFORM)
 CXXFLAGS_COMMON := -std=c++17 -O2 -Wall -Wextra -Wpedantic \
 	-ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector \
 	-fno-pic -fno-pie -fno-builtin -fno-unwind-tables \
-	-fno-asynchronous-unwind-tables -mno-red-zone -mno-mmx \
+	-fno-asynchronous-unwind-tables -mno-mmx \
 	-mno-sse -mno-sse2
 
 ifeq ($(PLATFORM),hyper)
