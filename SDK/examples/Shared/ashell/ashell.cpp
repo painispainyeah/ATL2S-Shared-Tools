@@ -390,7 +390,7 @@ static void draw_start_menu()
     if (!start_open) return;
     const int y=(int)sh-350;
     rect(0,y,236,350,FACE); bevel(0,y,236,350,true);
-    rect(4,y+4,34,342,NAVY); text("ATL2S",8,y+18,WHITE); text("HYPER",8,y+38,WHITE);
+    rect(4,y+4,34,342,NAVY); text("A",8,y+18,WHITE); text("T",8,y+38,WHITE); text("L",8,y+58,WHITE); text("2",8,y+78,WHITE); text("S",8,y+98,WHITE); text("H",8,y+138,WHITE); text("Y",8,y+158,WHITE); text("P",8,y+178,WHITE);  text("E",8,y+198,WHITE); text("R",8,y+218,WHITE);
     const char* items[]={"MY COMPUTER","NOTEPAD","TERMINAL","CONTROL PANEL","SETTINGS","ABOUT A-SHELL","EXIT A-SHELL"};
     for (int i=0;i<7;++i)
     {
