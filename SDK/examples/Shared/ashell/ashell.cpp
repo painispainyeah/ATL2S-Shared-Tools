@@ -30,9 +30,9 @@ static char file_listing[1800];
 static char note_path[128] = "/NOTES.TXT";
 static char note[700];
 static unsigned note_len = 0;
-static char terminal_line[96];
+static char terminal_line[256];
 static unsigned terminal_len = 0;
-static char terminal_output[256] = "TYPE HELP FOR COMMANDS.";
+static char terminal_output[2048] = "ATL2S native terminal ready.";
 
 static void rect(int x, int y, int w, int h, uint32_t color)
 {
@@ -184,6 +184,20 @@ static void draw_desktop()
     draw_icon(12,12,"MY COMPUTER",0);
     draw_icon(12,88,"MY DOCUMENTS",1);
     draw_icon(12,164,"NOTEPAD",2);
+    draw_icon(12,240,"TERMINAL",3);
+}
+static void draw_terminal_output(int x,int y,int max_y)
+{
+    const char* p=terminal_output;
+    while (*p && y<max_y)
+    {
+        char line[80]; unsigned n=0;
+        while (*p && *p!='\n' && n<68) line[n++]=*p++;
+        line[n]=0;
+        text(line,x,y,WHITE);
+        y+=18;
+        if (*p=='\n') ++p;
+    }
 }
 static void draw_window(int kind)
 {
@@ -235,12 +249,11 @@ static void draw_window(int kind)
     }
     else if (kind==W_TERMINAL)
     {
-        text("ATL2S HYPER COMMAND PROMPT",cx+12,cy+10,0x80FF80);
-        text("TYPE HELP FOR AVAILABLE COMMANDS.",cx+12,cy+34,WHITE);
-        text(terminal_output,cx+12,cy+70,WHITE);
-        text("C:\\> ",cx+12,cy+ch-34,0x80FF80);
-        text(terminal_line,cx+72,cy+ch-34,WHITE);
-        text("ENTER RUNS COMMAND",cx+12,cy+ch-14,0x808080);
+        text("ATL2S NATIVE COMMAND SHELL",cx+12,cy+10,0x80FF80);
+        draw_terminal_output(cx+12,cy+36,cy+ch-52);
+        text("ATL2S> ",cx+12,cy+ch-34,0x80FF80);
+        text(terminal_line,cx+84,cy+ch-34,WHITE);
+        text("COMMANDS EXECUTED BY THE KERNEL SHELL",cx+12,cy+ch-14,0x808080);
     }
     else if (kind==W_CONTROL)
     {
@@ -299,7 +312,7 @@ static void render()
 {
     draw_desktop();
     for (int i=0;i<zcount;++i) draw_window(zorder[i]);
-    draw_taskbar(); draw_start_menu(); draw_cursor(); dirty=false;
+    draw_taskbar(); draw_start_menu(); draw_cursor(); a2_call(16); dirty=false;
 }
 static void file_open_selected()
 {
@@ -337,17 +350,18 @@ static void file_open_selected()
 static void handle_terminal()
 {
     terminal_line[terminal_len]=0;
-    if (equal(terminal_line,"HELP")) copy(terminal_output,sizeof(terminal_output),"HELP  DIR  CLS  VER  EXIT");
-    else if (equal(terminal_line,"CLS")) copy(terminal_output,sizeof(terminal_output),"");
-    else if (equal(terminal_line,"VER")) copy(terminal_output,sizeof(terminal_output),"ATL2S HYPER 0.2.0-DEV / A-SHELL 0.1.0");
-    else if (equal(terminal_line,"DIR"))
+    const uint64_t result=a2_call(17,
+        (uint64_t)terminal_line,
+        (uint64_t)terminal_output,
+        sizeof(terminal_output));
+    if (static_cast<int64_t>(result)<0)
+        copy(terminal_output,sizeof(terminal_output),"ATL2S SHELL BRIDGE ERROR.");
+    else
     {
-        char list[180]; const uint64_t got=a2_call(15,(uint64_t)current_path,(uint64_t)list,sizeof(list));
-        if (static_cast<int64_t>(got)<0) copy(terminal_output,sizeof(terminal_output),"A2FS NOT MOUNTED.");
-        else copy(terminal_output,sizeof(terminal_output),list);
+        unsigned n=(unsigned)result;
+        if (n>=sizeof(terminal_output)) n=sizeof(terminal_output)-1;
+        terminal_output[n]=0;
     }
-    else if (equal(terminal_line,"EXIT")) close_window(W_TERMINAL);
-    else if (terminal_len) copy(terminal_output,sizeof(terminal_output),"UNKNOWN COMMAND. TYPE HELP.");
     terminal_len=0; terminal_line[0]=0; dirty=true;
 }
 static void handle_key(uint8_t key)
@@ -444,11 +458,12 @@ static void mouse_down()
         }
         return;
     }
-    if (mouse_x<75 && mouse_y<250)
+    if (mouse_x<75 && mouse_y<326)
     {
         if (mouse_y<88) open_window(W_EXPLORER);
         else if (mouse_y<164) open_window(W_EXPLORER);
-        else open_window(W_NOTEPAD);
+        else if (mouse_y<240) open_window(W_NOTEPAD);
+        else open_window(W_TERMINAL);
         return;
     }
     const int k=top_window_at(mouse_x,mouse_y); if (k<0) return;
