@@ -452,11 +452,6 @@ uint64_t a2_call(uint64_t number, uint64_t a, uint64_t b,
 
 int main()
 {
-    AllocConsole();
-    freopen("CONOUT$", "w", stdout);
-    freopen("CONOUT$", "w", stderr);
-    SetConsoleTitleA("A-Shell Runner Log");
-
     char executable[MAX_PATH] = {};
     GetModuleFileNameA(nullptr, executable, MAX_PATH);
     g_data_root = std::filesystem::path(executable).parent_path() / "runner-data";
