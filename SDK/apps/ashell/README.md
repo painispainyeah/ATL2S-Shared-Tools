@@ -10,7 +10,7 @@ A-Shell is an experimental freestanding Ring 3 desktop application for ATL2S HYP
 - Explorer view backed by A2FS directory listing, file open, and directory navigation.
 - Notepad with A2FS open/save (`Ctrl+O` / `Ctrl+S`).
 - Built-in terminal with `HELP`, `DIR`, `CLS`, `VER`, and `EXIT`.
-- Control Panel and About windows.
+- Control Panel and About windows.\n- Keyboard shortcuts: Esc closes the active window, Tab cycles windows, and Ctrl+Q closes Notepad.
 
 ## Build
 
@@ -24,6 +24,8 @@ make -C SDK/apps/ashell package
 This produces `SDK/apps/ashell/build/ashell.a2ex`. Import it into the HYPER A2FS image:
 
 ```sh
+formats/A2FS/host/build/a2fs-tool mkdir HYPER/build/A2FS.img /src
+formats/A2FS/host/build/a2fs-tool mkdir HYPER/build/A2FS.img /src/ashell
 formats/A2FS/host/build/a2fs-tool put HYPER/build/A2FS.img \
   SDK/apps/ashell/build/ashell.a2ex /src/ashell/ashell.a2ex
 ```
