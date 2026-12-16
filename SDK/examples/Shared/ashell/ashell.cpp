@@ -43,7 +43,7 @@ static void rect(int x, int y, int w, int h, uint32_t color)
 static void text(const char* s, int x, int y, uint32_t color = TEXT)
 {
     if (!s) return;
-    a2_call(10, (uint64_t)s, (uint32_t)x, (uint32_t)y, color);
+    a2_call(10, (uint64_t)s, (uint32_t)x, (uint32_t)y, 0, color);
 }
 static unsigned slen(const char* s)
 {
