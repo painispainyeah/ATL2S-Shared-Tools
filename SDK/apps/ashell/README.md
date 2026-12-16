@@ -18,7 +18,7 @@ From the ATL2S-Shared-Tools repository root:
 
 ```sh
 make -C formats/A2EX
-make -C SDK/apps/ashell package
+make -C SDK/apps/ashell PLATFORM=hyper package
 ```
 
 This produces `SDK/apps/ashell/build/ashell.a2ex`. Import it into the HYPER A2FS image:
@@ -38,4 +38,4 @@ This app requires the HYPER `ashell/windows2000-shell` kernel branch. It adds sy
 
 ## Limitations
 
-This is the first HYPER target. SQUARE needs its own i386 graphics-mode and syscall backend before it can run the graphical desktop. The current HYPER userspace model still runs one A2EX image at a time; the windows are managed inside A-Shell, not separate processes. Font rendering currently uses the kernel's compact built-in bitmap glyph set.
+This is the first HYPER target. The shared desktop UI is separated from its register-level syscall adapter: `platform_hyper.cpp` is active, while `platform_square.cpp` defines the i386 adapter for the planned SQUARE port. SQUARE still needs VBE graphics handoff and matching kernel syscalls 9-15 before it can run the graphical desktop. The SQUARE target is therefore an ABI scaffold, not a supported runnable build yet. The current HYPER userspace model still runs one A2EX image at a time; the windows are managed inside A-Shell, not separate processes. Font rendering currently uses the kernel's compact built-in bitmap glyph set.
