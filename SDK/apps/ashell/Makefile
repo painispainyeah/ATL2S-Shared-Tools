@@ -1,4 +1,4 @@
-CXX ?= x86_64-linux-gnu-g++
+CXX = x86_64-linux-gnu-g++
 A2EX_PACK ?= ../../../formats/A2EX/build/a2ex-pack
 BUILD := build
 CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -Wpedantic \
