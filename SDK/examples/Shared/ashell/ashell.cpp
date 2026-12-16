@@ -274,7 +274,6 @@ static void refresh_apps()
         if (entry_length < 2 || entry[entry_length - 1] != '/') continue;
         entry[entry_length - 1] = 0;
         if (!valid_app_name(entry)) continue;
-        if (string_equal(entry, "terminal")) continue;
         if (!directory_contains_app(entry)) continue;
 
         string_copy(app_names[app_count], APP_NAME_CAPACITY, entry);
