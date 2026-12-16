@@ -30,6 +30,14 @@ jobs:
         run: make -C formats/A2EX
       - name: Build A-Shell for HYPER
         run: make -C SDK/examples/Shared/ashell PLATFORM=hyper
+      - name: Package A-Shell A2EX app
+        run: make -C SDK/examples/Shared/ashell PLATFORM=hyper package
+      - name: Upload A-Shell A2EX package
+        uses: actions/upload-artifact@v4
+        with:
+          name: atl2s-hyper-ashell
+          path: SDK/examples/Shared/ashell/build/hyper/ashell-hyper.a2ex
+          if-no-files-found: error
       - name: Package the built-in Terminal app
         run: make -C SDK/examples/Shared/terminal PLATFORM=hyper package
       - name: Build File Manager
