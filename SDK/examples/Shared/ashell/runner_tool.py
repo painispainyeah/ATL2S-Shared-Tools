@@ -16,6 +16,61 @@ SOURCE = HERE / "ashell.cpp"
 BACKEND = HERE / "platform_win32.cpp"
 OUTPUT = HERE / "ashell-windows.exe"
 
+# Prefer the cross-compiler when running inside Linux/WSL. A plain Linux g++
+# cannot compile the Win32 backend, even though it is also called "g++".
+COMPILER_CANDIDATES = (
+    "x86_64-w64-mingw32-g++",
+    "x86_64-w64-mingw32-g++-posix",
+    "x86_64-w64-mingw32-g++-win32",
+    "g++",
+)
+
+
+def find_mingw_compiler() -> tuple[str | None, str]:
+    """Return a compiler whose target is MinGW, plus a useful diagnostic."""
+    found: list[str] = []
+    for name in COMPILER_CANDIDATES:
+        compiler = shutil.which(name)
+        if not compiler or compiler in found:
+            continue
+        found.append(compiler)
+        try:
+            result = subprocess.run(
+                [compiler, "-dumpmachine"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                timeout=8,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        target = result.stdout.strip()
+        if result.returncode == 0 and "mingw" in target.lower():
+            return compiler, target
+
+    if not found:
+        return None, (
+            "No MinGW compiler was found on PATH. In Ubuntu/WSL install it with:\n\n"
+            "sudo apt update\n"
+            "sudo apt install mingw-w64\n\n"
+            "Then verify with:\n"
+            "x86_64-w64-mingw32-g++ -dumpmachine\n\n"
+            "Close and reopen the runner after installation."
+        )
+
+    return None, (
+        "A C++ compiler was found, but none targets Windows (MinGW).\n"
+        "A normal Linux g++ is not enough for platform_win32.cpp.\n\n"
+        "In Ubuntu/WSL install the cross-compiler with:\n"
+        "sudo apt update\n"
+        "sudo apt install mingw-w64\n\n"
+        "Then verify with:\n"
+        "x86_64-w64-mingw32-g++ -dumpmachine\n\n"
+        "Detected compiler(s):\n" + "\n".join(found)
+    )
+
 
 class RunnerTool:
     def __init__(self, root: tk.Tk) -> None:
@@ -37,6 +92,7 @@ class RunnerTool:
         self._log("A-Shell Windows Runner")
         self._log(f"Source: {SOURCE}")
         self._log("Builds and launches the shared ashell.cpp with the Win32 platform backend.")
+        self._log("Compiler detection checks for a Windows-targeting MinGW compiler, including WSL cross-compilers.")
         self._log("")
 
     def _build_ui(self) -> None:
@@ -128,9 +184,9 @@ class RunnerTool:
         self.stop_button.configure(state="normal" if self.process else "disabled")
 
     def _compile_worker(self, launch_after: bool) -> None:
-        compiler = shutil.which("g++")
+        compiler, target = find_mingw_compiler()
         if not compiler:
-            self.events.put(("build-failed", "g++ was not found on PATH. Install the MSYS2 UCRT64 MinGW-w64 toolchain."))
+            self.events.put(("build-failed", target))
             return
 
         command = [
@@ -141,6 +197,9 @@ class RunnerTool:
             "-Wextra",
             "-Wpedantic",
             "-D_WIN32_WINNT=0x0601",
+            "-static",
+            "-static-libgcc",
+            "-static-libstdc++",
             str(SOURCE),
             str(BACKEND),
             "-lgdi32",
@@ -148,6 +207,8 @@ class RunnerTool:
             "-o",
             str(OUTPUT),
         ]
+        self.events.put(("log", f"Compiler: {compiler}"))
+        self.events.put(("log", f"Target: {target}"))
         self.events.put(("log", "Building A-Shell Windows Runner..."))
         self.events.put(("log", " ".join(f'"{part}"' if " " in part else part for part in command)))
 
