@@ -1,5 +1,5 @@
 PLATFORM ?= hyper
-A2EX_PACK ?= ../../../formats/A2EX/build/a2ex-pack
+A2EX_PACK ?= ../../../../formats/A2EX/build/a2ex-pack
 BUILD := build/$(PLATFORM)
 
 CXXFLAGS_COMMON := -std=c++17 -O2 -Wall -Wextra -Wpedantic \
