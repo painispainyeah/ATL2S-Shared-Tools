@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - ashell-batched-render
+      - ashell-empty-desktop
   pull_request:
     branches:
       - main
