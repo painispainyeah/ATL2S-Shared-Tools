@@ -20,6 +20,7 @@ The shared tools are maintained separately so that host-side utilities, executab
 | `formats/A2EX/` | A2EX executable packer, inspector, and shared validation code |
 | `formats/A2FS/host/` | Host-side A2FS image utility |
 | `SDK/examples/` | HYPER Ring 3 application and compiler examples |
+| `SDK/apps/ashell/` | Windows 2000-inspired HYPER graphical desktop shell |
 | `tools/a2fs-unlink-src.cpp` | Narrow, image-specific A2FS recovery utility |
 | `boot-contract.md` | Early boot handoff notes for the ATL2S editions |
 
@@ -97,7 +98,7 @@ See the [HYPER SDK notes](documentation/HYPER-SDK.md) for the syscall interface,
 
 ## Important limitations
 
-- HYPER is the only target covered by the current documentation.
+- HYPER is the first graphical A-Shell target; SQUARE support is planned but requires an i386 graphics backend.
 - A2EX currently wraps a static ELF executable; it is not a dynamic-linking format or a complete application ABI.
 - The A2FS host utility edits filesystem images directly. Back up images before using mutating commands.
 - `tools/a2fs-unlink-src.cpp` is a narrowly targeted recovery program with hard-coded structural checks. It is not a general-purpose filesystem repair tool.
