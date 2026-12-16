@@ -123,6 +123,8 @@ static void new_line()
     dirty = true;
 }
 
+static void clear_history();
+
 static void append_character(char c)
 {
     if (c == '\r') return;
