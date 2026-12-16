@@ -119,15 +119,68 @@ static char terminal_line[256];
 static unsigned terminal_len = 0;
 static char terminal_output[1024] = "ATL2S native shell bridge ready. TYPE HELP.";
 
+// Drawing commands are copied into a bounded frame buffer and sent to
+// the kernel in one syscall. Text is copied too, so stack-backed labels remain
+// valid until the batch is submitted.
+struct DrawCommand
+{
+    uint32_t type;
+    uint32_t x, y, width, height, color;
+    char text[96];
+};
+
+static constexpr unsigned DRAW_COMMAND_CAPACITY = 2048;
+static DrawCommand draw_commands[DRAW_COMMAND_CAPACITY];
+static unsigned draw_command_count = 0;
+
+static void flush_draw_commands()
+{
+    if (!draw_command_count) return;
+    a2_call(18, (uint64_t)draw_commands, draw_command_count);
+    draw_command_count = 0;
+}
+
+static DrawCommand& next_draw_command()
+{
+    if (draw_command_count == DRAW_COMMAND_CAPACITY)
+        flush_draw_commands();
+
+    DrawCommand& command = draw_commands[draw_command_count++];
+    command.type = 0;
+    command.x = command.y = 0;
+    command.width = command.height = 0;
+    command.color = 0;
+    command.text[0] = 0;
+    return command;
+}
+
 static void rect(int x, int y, int w, int h, uint32_t color)
 {
     if (w <= 0 || h <= 0) return;
-    a2_call(9, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, color);
+    DrawCommand& command = next_draw_command();
+    command.type = 1;
+    command.x = (uint32_t)x;
+    command.y = (uint32_t)y;
+    command.width = (uint32_t)w;
+    command.height = (uint32_t)h;
+    command.color = color;
 }
+
 static void text(const char* s, int x, int y, uint32_t color = TEXT)
 {
     if (!s) return;
-    a2_call(10, (uint64_t)s, (uint32_t)x, (uint32_t)y, 0, color);
+    DrawCommand& command = next_draw_command();
+    command.type = 2;
+    command.x = (uint32_t)x;
+    command.y = (uint32_t)y;
+    command.color = color;
+    unsigned i = 0;
+    while (s[i] && i + 1 < sizeof(command.text))
+    {
+        command.text[i] = s[i];
+        ++i;
+    }
+    command.text[i] = 0;
 }
 static unsigned slen(const char* s)
 {
@@ -572,12 +625,10 @@ static void draw_taskbar()
 }
 static void draw_cursor()
 {
-    const int scale = large_cursor ? 2 : 1;
-    rect(mouse_x,mouse_y,2*scale,18*scale,BLACK);
-    rect(mouse_x,mouse_y,10*scale,2*scale,BLACK);
-    rect(mouse_x+2*scale,mouse_y+3*scale,2*scale,9*scale,WHITE);
-    rect(mouse_x+4*scale,mouse_y+5*scale,2*scale,8*scale,WHITE);
-    rect(mouse_x+6*scale,mouse_y+7*scale,2*scale,6*scale,WHITE);
+    const uint64_t scale = large_cursor ? 2 : 1;
+    // HYPER draws the pointer as a framebuffer overlay. Moving it no longer
+    // requires repainting every desktop window and taskbar element.
+    a2_call(22, (uint32_t)mouse_x, (uint32_t)mouse_y, scale, 1);
 }
 static void render()
 {
@@ -587,8 +638,8 @@ static void render()
     draw_start_menu();
     draw_cursor();
 
-    // All drawing syscalls update the kernel backbuffer. Present only after
-    // the complete frame has been composed to avoid exposing partial redraws.
+    // Submit the complete frame as one batched syscall, then present it.
+    flush_draw_commands();
     a2_call(16);
 
     dirty = false;
@@ -596,9 +647,9 @@ static void render()
 }
 static void render_cursor_update()
 {
-    // Text rendering is not region-clipped by the kernel, so a partial
-    // cursor redraw can overwrite neighboring glyphs. Rebuild the full frame.
-    render();
+    draw_cursor();
+    a2_call(16);
+    cursor_dirty = false;
 }
 static void file_open_selected()
 {
