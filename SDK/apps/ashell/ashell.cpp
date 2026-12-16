@@ -1,21 +1,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-static inline uint64_t call(uint64_t number, uint64_t a = 0, uint64_t b = 0,
-                            uint64_t c = 0, uint64_t d = 0, uint64_t e = 0)
-{
-    register uint64_t rax asm("rax") = number;
-    register uint64_t rdi asm("rdi") = a;
-    register uint64_t rsi asm("rsi") = b;
-    register uint64_t rdx asm("rdx") = c;
-    register uint64_t rcx asm("rcx") = d;
-    register uint64_t r8  asm("r8")  = e;
-    asm volatile("int $0x80"
-        : "+a"(rax)
-        : "D"(rdi), "S"(rsi), "d"(rdx), "c"(rcx), "r"(r8)
-        : "r11", "memory");
-    return rax;
-}
+#include "platform.hpp"
 
 static constexpr uint32_t DESKTOP = 0x008080;
 static constexpr uint32_t TASKBAR = 0xC0C0C0;
@@ -51,11 +37,11 @@ static char terminal_output[256] = "TYPE HELP FOR COMMANDS.";
 static void rect(int x, int y, int w, int h, uint32_t color)
 {
     if (w > 0 && h > 0)
-        call(9, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, color);
+        a2_call(9, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, color);
 }
 static void text(const char* s, int x, int y, uint32_t color = TEXT)
 {
-    if (s) call(10, (uint64_t)s, (uint32_t)x, (uint32_t)y, color);
+    if (s) a2_call(10, (uint64_t)s, (uint32_t)x, (uint32_t)y, color);
 }
 static unsigned slen(const char* s)
 {
@@ -121,7 +107,7 @@ static const char* titles[W_COUNT] = {
 static void refresh_files()
 {
     for (unsigned i = 0; i < sizeof(file_listing); ++i) file_listing[i] = 0;
-    const uint64_t result = call(15, (uint64_t)current_path,
+    const uint64_t result = a2_call(15, (uint64_t)current_path,
                                  (uint64_t)file_listing, sizeof(file_listing));
     if (static_cast<int64_t>(result) < 0)
         copy(file_listing, sizeof(file_listing), "A2FS NOT MOUNTED OR DIRECTORY UNAVAILABLE.");
@@ -340,7 +326,7 @@ static void file_open_selected()
         copy(note_path,sizeof(note_path),current_path);
         if (slen(note_path)>1 && note_path[slen(note_path)-1]!='/') append(note_path,sizeof(note_path),'/');
         for (unsigned i=0;i<n;++i) append(note_path,sizeof(note_path),name[i]);
-        const uint64_t got=call(3,(uint64_t)note_path,(uint64_t)note,sizeof(note)-1);
+        const uint64_t got=a2_call(3,(uint64_t)note_path,(uint64_t)note,sizeof(note)-1);
         if (static_cast<int64_t>(got)>=0)
         {
             note_len=(unsigned)got; if (note_len>=sizeof(note)) note_len=sizeof(note)-1;
@@ -356,7 +342,7 @@ static void handle_terminal()
     else if (equal(terminal_line,"VER")) copy(terminal_output,sizeof(terminal_output),"ATL2S HYPER 0.2.0-DEV / A-SHELL 0.1.0");
     else if (equal(terminal_line,"DIR"))
     {
-        char list[180]; const uint64_t got=call(15,(uint64_t)current_path,(uint64_t)list,sizeof(list));
+        char list[180]; const uint64_t got=a2_call(15,(uint64_t)current_path,(uint64_t)list,sizeof(list));
         if (static_cast<int64_t>(got)<0) copy(terminal_output,sizeof(terminal_output),"A2FS NOT MOUNTED.");
         else copy(terminal_output,sizeof(terminal_output),list);
     }
@@ -380,12 +366,12 @@ static void handle_key(uint8_t key)
         if (key==19)
         {
             note[note_len]=0;
-            const uint64_t r=call(4,(uint64_t)note_path,(uint64_t)note,note_len);
+            const uint64_t r=a2_call(4,(uint64_t)note_path,(uint64_t)note,note_len);
             copy(terminal_output,sizeof(terminal_output),static_cast<int64_t>(r)==0?"SAVED.":"SAVE FAILED.");
         }
         else if (key==15)
         {
-            const uint64_t r=call(3,(uint64_t)note_path,(uint64_t)note,sizeof(note)-1);
+            const uint64_t r=a2_call(3,(uint64_t)note_path,(uint64_t)note,sizeof(note)-1);
             if (static_cast<int64_t>(r)>=0) { note_len=(unsigned)r; if (note_len>=sizeof(note)) note_len=sizeof(note)-1; note[note_len]=0; }
         }
         else if (key==17) { close_window(W_NOTEPAD); return; }
@@ -437,7 +423,7 @@ static void mouse_down()
             else if (item==2) open_window(W_TERMINAL);
             else if (item==3) open_window(W_CONTROL);
             else if (item==4) open_window(W_ABOUT);
-            else if (item==5) call(0,0);
+            else if (item==5) a2_call(0,0);
             dirty=true; return;
         }
         start_open=false;
@@ -521,13 +507,13 @@ static void mouse_move(int dx,int dy)
 
 extern "C" [[noreturn]] void _start()
 {
-    sw=(uint32_t)call(13); sh=(uint32_t)call(14);
+    sw=(uint32_t)a2_call(13); sh=(uint32_t)a2_call(14);
     if (sw<640) sw=640; if (sh<480) sh=480;
     mouse_x=(int)sw/2; mouse_y=(int)sh/2;
     note[0]=0; terminal_line[0]=0; refresh_files();
     for (;;)
     {
-        const uint64_t m=call(11);
+        const uint64_t m=a2_call(11);
         if (m&1)
         {
             const int dx=(int16_t)((m>>16)&0xFFFF);
@@ -539,7 +525,7 @@ extern "C" [[noreturn]] void _start()
             if (!left && previous_left) { drag_window=-1; resizing=false; }
             previous_left=left;
         }
-        const uint8_t key=(uint8_t)call(12);
+        const uint8_t key=(uint8_t)a2_call(12);
         if (key) handle_key(key);
         if (dirty) render();
         asm volatile("pause");
