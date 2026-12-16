@@ -6,11 +6,11 @@ CXXFLAGS_COMMON := -std=c++17 -O2 -Wall -Wextra -Wpedantic \
 	-ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector \
 	-fno-pic -fno-pie -fno-builtin -fno-unwind-tables \
 	-fno-asynchronous-unwind-tables -mno-red-zone -mno-mmx \
-	-mno-sse -mno-sse2 -mcmodel=small
+	-mno-sse -mno-sse2
 
 ifeq ($(PLATFORM),hyper)
 CXX = x86_64-linux-gnu-g++
-ARCH_FLAGS := -m64
+ARCH_FLAGS := -m64 -mno-red-zone -mcmodel=small
 A2EX_ARCH := hyper
 else ifeq ($(PLATFORM),square)
 CXX = i686-linux-gnu-g++
