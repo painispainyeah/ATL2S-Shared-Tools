@@ -57,7 +57,8 @@ static void text(const char* s, int x, int y, uint32_t color = TEXT)
     if (!s) return;
     if (clip_enabled)
     {
-        const int text_right = x + (int)slen(s) * 8;
+        unsigned chars = 0; while (s[chars]) ++chars;
+        const int text_right = x + (int)chars * 8;
         if (text_right <= clip_x || x >= clip_x + clip_w ||
             y + 16 <= clip_y || y >= clip_y + clip_h)
             return;
