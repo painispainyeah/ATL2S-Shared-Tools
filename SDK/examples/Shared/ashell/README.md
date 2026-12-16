@@ -59,3 +59,14 @@ A-Shell uses HYPER syscalls 9-15 for rectangle drawing, text drawing, mouse poll
 This is the HYPER target. The shared desktop UI is separated from its register-level syscall adapter: `platform_hyper.cpp` is active, while `platform_square.cpp` defines the i386 adapter for the planned SQUARE port. SQUARE still needs VBE graphics handoff and matching kernel syscalls 9-15 before it can run the graphical desktop. The SQUARE target is therefore an ABI scaffold, not a supported runnable build yet.
 
 The current HYPER userspace model still runs one A2EX image at a time; the desktop windows are managed inside A-Shell, not separate processes. The standalone terminal is another A2EX app and therefore replaces the current foreground app rather than opening as a child process. Font rendering currently uses the kernel's compact built-in bitmap glyph set.
+
+
+## Run on Windows without ATL2S
+
+A native Windows host backend is included in this directory. It runs the same shared ashell.cpp source without booting HYPER or starting QEMU.
+
+Requirements: Windows 10/11, Python 3 with Tkinter, and the MSYS2 UCRT64 MinGW-w64 compiler (g++) on PATH.
+
+Open open_runner_tool.bat for the Run / Stop / Restart / Build Only control panel. The runner compiles ashell.cpp with platform_win32.cpp and opens the actual desktop in a native Windows window. See WINDOWS_RUNNER.md for setup, syscall coverage, and host filesystem behavior.
+
+The runner's virtual A2FS volume is stored in runner-data beside the executable. The desktop Terminal executes commands through the current user's Windows cmd.exe.
