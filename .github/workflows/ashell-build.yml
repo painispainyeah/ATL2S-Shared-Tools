@@ -5,11 +5,14 @@ on:
     branches:
       - ashell-batched-render
       - ashell-empty-shell
+      - ashell-terminal-app
   pull_request:
     branches:
       - main
     paths:
       - "SDK/examples/Shared/ashell/**"
+      - "SDK/examples/Shared/terminal/**"
+      - "formats/A2EX/**"
       - ".github/workflows/ashell-build.yml"
 
 jobs:
@@ -22,5 +25,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y g++-x86-64-linux-gnu
+      - name: Build A2EX packager
+        run: make -C formats/A2EX
       - name: Build A-Shell for HYPER
         run: make -C SDK/examples/Shared/ashell PLATFORM=hyper
+      - name: Package the built-in Terminal app
+        run: make -C SDK/examples/Shared/terminal PLATFORM=hyper package
+      - name: Upload Terminal A2EX package
+        uses: actions/upload-artifact@v4
+        with:
+          name: atl2s-hyper-terminal
+          path: SDK/examples/Shared/terminal/build/hyper/terminal.a2ex
+          if-no-files-found: error

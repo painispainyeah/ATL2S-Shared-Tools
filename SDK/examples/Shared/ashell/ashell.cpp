@@ -224,6 +224,9 @@ static void refresh_apps()
     selected_app = 0;
     scroll_offset = 0;
     for (unsigned i = 0; i < MAX_APPS; ++i) app_names[i][0] = 0;
+
+    // Terminal is a system application and is pinned even when /src is empty.
+    string_copy(app_names[app_count++], APP_NAME_CAPACITY, "terminal");
     for (unsigned i = 0; i < sizeof(root_listing); ++i) root_listing[i] = 0;
 
     const uint64_t result = a2_call(
@@ -251,6 +254,7 @@ static void refresh_apps()
         if (entry_length < 2 || entry[entry_length - 1] != '/') continue;
         entry[entry_length - 1] = 0;
         if (!valid_app_name(entry)) continue;
+        if (string_equal(entry, "terminal")) continue;
         if (!directory_contains_app(entry)) continue;
 
         string_copy(app_names[app_count], APP_NAME_CAPACITY, entry);
@@ -358,7 +362,7 @@ static void draw_start_menu()
     draw_text("HYPER", x + 10, top + height - 35, COLOR_WHITE);
 
     draw_text("APPLICATIONS", x + 66, top + 15, COLOR_BLACK);
-    draw_text("Installed from /src", x + 66, top + 34, COLOR_SHADOW);
+    draw_text("System + /src apps", x + 66, top + 34, COLOR_SHADOW);
     rect(x + 62, top + 55, width - 70, 1, COLOR_SHADOW);
 
     const int rows = visible_app_rows();
@@ -382,8 +386,11 @@ static void draw_start_menu()
             rect(x + 73, item_y + 6, 14, 14, COLOR_WHITE);
             bevel(x + 73, item_y + 6, 14, 14, true);
             draw_text(".A", x + 75, item_y + 8, COLOR_NAVY);
-            draw_text(app_names[index], x + 96, item_y + 8,
-                      selected ? COLOR_WHITE : COLOR_BLACK);
+            draw_text(
+                string_equal(app_names[index], "terminal") ? "Terminal" : app_names[index],
+                x + 96, item_y + 8,
+                selected ? COLOR_WHITE : COLOR_BLACK
+            );
         }
     }
 
@@ -540,8 +547,13 @@ extern "C" [[noreturn]] void _start()
             previous_left = left;
         }
 
-        const uint8_t key = (uint8_t)a2_call(12);
-        if (key) handle_key(key);
+        // The terminal owns keyboard input while it is open. Do not let the
+        // desktop shell race it for characters from the global PS/2 queue.
+        if (a2_call(26) == 0)
+        {
+            const uint8_t key = (uint8_t)a2_call(12);
+            if (key) handle_key(key);
+        }
 
         if (dirty) render();
         else if (cursor_dirty) render_cursor_update();
