@@ -124,9 +124,6 @@ namespace
         switch (key)
         {
             case VK_ESCAPE: return 27;
-            case VK_TAB: return 9;
-            case VK_RETURN: return 13;
-            case VK_BACK: return 8;
             case VK_UP: return 0x80;
             case VK_DOWN: return 0x81;
             default: return 0;
@@ -305,11 +302,7 @@ namespace
             case WM_DESTROY: PostQuitMessage(0); return 0;
             case WM_SIZE:
             {
-                const int width = LOWORD(lparam), height = HIWORD(lparam);
-                if (width > 0 && height > 0 && (width != g_width || height != g_height))
-                {
-                    if (create_surface(width, height)) InvalidateRect(window, nullptr, FALSE);
-                }
+                InvalidateRect(window, nullptr, FALSE);
                 return 0;
             }
             case WM_ERASEBKGND: return 1;
@@ -317,13 +310,26 @@ namespace
             {
                 PAINTSTRUCT paint;
                 HDC dc = BeginPaint(window, &paint);
-                if (g_memory_dc) BitBlt(dc, 0, 0, g_width, g_height, g_memory_dc, 0, 0, SRCCOPY);
+                if (g_memory_dc)
+                {
+                    RECT client;
+                    GetClientRect(window, &client);
+                    SetStretchBltMode(dc, COLORONCOLOR);
+                    StretchBlt(dc, 0, 0, client.right, client.bottom,
+                               g_memory_dc, 0, 0, g_width, g_height, SRCCOPY);
+                }
                 EndPaint(window, &paint);
                 return 0;
             }
             case WM_MOUSEMOVE:
             {
-                const int x = GET_X_LPARAM(lparam), y = GET_Y_LPARAM(lparam);
+                const int client_x = GET_X_LPARAM(lparam), client_y = GET_Y_LPARAM(lparam);
+                RECT client;
+                GetClientRect(window, &client);
+                const int client_width = (std::max)(1L, client.right);
+                const int client_height = (std::max)(1L, client.bottom);
+                const int x = client_x * g_width / client_width;
+                const int y = client_y * g_height / client_height;
                 if (g_have_mouse) { g_mouse_dx += x - g_last_mouse_x; g_mouse_dy += y - g_last_mouse_y; }
                 g_last_mouse_x = x; g_last_mouse_y = y; g_have_mouse = true;
                 return 0;
@@ -351,6 +357,7 @@ namespace
                 if (wparam >= 32 && wparam < 127) queue_key(static_cast<uint8_t>(wparam));
                 else if (wparam == '\r' || wparam == '\n') queue_key(13);
                 else if (wparam == '\b') queue_key(8);
+                else if (wparam == '\t') queue_key(9);
                 return 0;
         }
         return DefWindowProcA(window, message, wparam, lparam);
