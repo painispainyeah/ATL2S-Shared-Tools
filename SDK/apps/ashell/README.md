@@ -21,7 +21,7 @@ make -C formats/A2EX
 make -C SDK/apps/ashell PLATFORM=hyper package
 ```
 
-This produces `SDK/apps/ashell/build/ashell.a2ex`. Import it into the HYPER A2FS image:
+This produces `SDK/apps/ashell/build/hyper/ashell-hyper.a2ex`. Import it into the HYPER A2FS image:
 
 ```sh
 formats/A2FS/host/build/a2fs-tool mkdir HYPER/build/A2FS.img /src
