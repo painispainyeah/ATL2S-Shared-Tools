@@ -42,3 +42,16 @@ The desktop Terminal runs commands through cmd.exe as the current Windows user. 
 - Mouse, keyboard, framebuffer drawing, A2FS-style files and terminal bridging are implemented.
 - This is a development/test host. It does not emulate ATL2S kernel internals, boot, scheduling, or hardware drivers.
 - A-Shell remains the single source of desktop behavior. Changes to ashell.cpp are picked up the next time the runner is built.
+
+
+## Runner control panel
+
+Double-click open_runner_tool.bat to open the GUI controller. It provides:
+
+- Run: build the current shared desktop source and launch it.
+- Stop: close the Windows desktop process.
+- Restart: rebuild and relaunch.
+- Build only: check compilation without starting the desktop.
+- A live output panel for compiler diagnostics and runtime messages.
+
+The editor can launch runner_tool.py from this same directory to expose the same Run, Stop and Restart workflow alongside its design controls.
