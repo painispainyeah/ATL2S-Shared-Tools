@@ -24,24 +24,46 @@ static uint8_t mouse_buttons = 0;
 static bool previous_left = false;
 static bool start_open = false;
 static bool dirty = true;
+static bool cursor_dirty = false;
+static bool clip_enabled = false;
+static int clip_x = 0, clip_y = 0, clip_w = 0, clip_h = 0;
+static int previous_cursor_x = 0, previous_cursor_y = 0;
 static int selected_file = -1;
 static char current_path[128] = "/";
 static char file_listing[1800];
 static char note_path[128] = "/NOTES.TXT";
 static char note[700];
 static unsigned note_len = 0;
-static char terminal_line[256];
+static char terminal_line[96];
 static unsigned terminal_len = 0;
-static char terminal_output[2048] = "ATL2S native terminal ready.";
+static char terminal_output[256] = "TYPE HELP FOR COMMANDS.";
 
 static void rect(int x, int y, int w, int h, uint32_t color)
 {
-    if (w > 0 && h > 0)
-        a2_call(9, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, color);
+    if (w <= 0 || h <= 0) return;
+    if (clip_enabled)
+    {
+        int left = x > clip_x ? x : clip_x;
+        int top = y > clip_y ? y : clip_y;
+        int right = x + w < clip_x + clip_w ? x + w : clip_x + clip_w;
+        int bottom = y + h < clip_y + clip_h ? y + h : clip_y + clip_h;
+        x = left; y = top; w = right - left; h = bottom - top;
+        if (w <= 0 || h <= 0) return;
+    }
+    a2_call(9, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, color);
 }
 static void text(const char* s, int x, int y, uint32_t color = TEXT)
 {
-    if (s) a2_call(10, (uint64_t)s, (uint32_t)x, (uint32_t)y, color);
+    if (!s) return;
+    if (clip_enabled)
+    {
+        unsigned chars = 0; while (s[chars]) ++chars;
+        const int text_right = x + (int)chars * 8;
+        if (text_right <= clip_x || x >= clip_x + clip_w ||
+            y + 16 <= clip_y || y >= clip_y + clip_h)
+            return;
+    }
+    a2_call(10, (uint64_t)s, (uint32_t)x, (uint32_t)y, color);
 }
 static unsigned slen(const char* s)
 {
@@ -90,18 +112,66 @@ static void button(int x, int y, int w, int h, const char* label, bool pressed =
     text(label, x + 7, y + (h - 14) / 2, BLACK);
 }
 
-enum WindowKind { W_EXPLORER = 0, W_NOTEPAD, W_TERMINAL, W_CONTROL, W_ABOUT, W_COUNT };
+enum WindowKind { W_EXPLORER = 0, W_NOTEPAD, W_TERMINAL, W_CONTROL, W_SETTINGS, W_ABOUT, W_COUNT };
 struct Window { int x, y, w, h; bool open, minimized, maximized; };
 static Window windows[W_COUNT] = {
     {110,70,590,420,false,false,false}, {160,95,540,390,false,false,false},
     {190,110,520,350,false,false,false}, {230,120,420,330,false,false,false},
-    {250,140,390,260,false,false,false}
+    {210,100,500,410,false,false,false}, {250,140,390,260,false,false,false}
 };
 static int zorder[W_COUNT], zcount = 0, active = -1;
 static int drag_window = -1, drag_dx = 0, drag_dy = 0;
 static bool resizing = false;
+static bool adjusting_sensitivity = false;
+
+static uint32_t mouse_sensitivity = 200;
+static bool mouse_acceleration = true;
+static bool invert_mouse_y = false;
+static bool swap_mouse_buttons = false;
+static bool large_cursor = false;
+static constexpr uint32_t SETTINGS_MAGIC = 0x4153484Cu;
+
+static void save_settings()
+{
+    const uint32_t cfg[6] = { SETTINGS_MAGIC, mouse_sensitivity,
+        mouse_acceleration ? 1u : 0u, invert_mouse_y ? 1u : 0u,
+        swap_mouse_buttons ? 1u : 0u, large_cursor ? 1u : 0u };
+    a2_call(4, (uint64_t)"/A-SHELL.CFG", (uint64_t)cfg, sizeof(cfg));
+}
+
+static void load_settings()
+{
+    uint32_t cfg[6] = {};
+    const uint64_t got = a2_call(3, (uint64_t)"/A-SHELL.CFG",
+        (uint64_t)cfg, sizeof(cfg));
+    if (got == sizeof(cfg) && cfg[0] == SETTINGS_MAGIC &&
+        cfg[1] >= 50 && cfg[1] <= 500 && cfg[2] <= 1 && cfg[3] <= 1 &&
+        cfg[4] <= 1 && cfg[5] <= 1)
+    {
+        mouse_sensitivity = cfg[1];
+        mouse_acceleration = cfg[2] != 0;
+        invert_mouse_y = cfg[3] != 0;
+        swap_mouse_buttons = cfg[4] != 0;
+        large_cursor = cfg[5] != 0;
+    }
+}
+
+static int scaled_mouse_delta(int delta, bool vertical)
+{
+    if (!delta) return 0;
+    int value = delta * (int)mouse_sensitivity / 100;
+    if (mouse_acceleration)
+    {
+        const int magnitude = delta < 0 ? -delta : delta;
+        const int factor = magnitude >= 8 ? 190 : (magnitude >= 4 ? 145 : 110);
+        value = value * factor / 100;
+    }
+    if (!value) value = delta > 0 ? 1 : -1;
+    if (vertical && invert_mouse_y) value = -value;
+    return value;
+}
 static const char* titles[W_COUNT] = {
-    "MY COMPUTER", "NOTEPAD", "HYPER TERMINAL", "CONTROL PANEL", "ABOUT A-SHELL"
+    "MY COMPUTER", "NOTEPAD", "HYPER TERMINAL", "CONTROL PANEL", "SETTINGS", "ABOUT A-SHELL"
 };
 
 static void refresh_files()
@@ -170,6 +240,12 @@ static void draw_icon(int x, int y, const char* label, int type)
         rect(x+6,y+8,32,25,0xFFFF80); bevel(x+6,y+8,32,25,true);
         rect(x+6,y+5,15,5,0xFFFF80);
     }
+    else if (type == 3)
+    {
+        rect(x+5,y+5,34,28,BLACK); bevel(x+5,y+5,34,28,true);
+        rect(x+9,y+10,5,2,0x80FF80); rect(x+16,y+10,17,2,WHITE);
+        rect(x+9,y+17,22,2,0x80FF80); rect(x+9,y+24,15,2,WHITE);
+    }
     else
     {
         rect(x+8,y+4,28,31,WHITE); bevel(x+8,y+4,28,31,true);
@@ -184,20 +260,7 @@ static void draw_desktop()
     draw_icon(12,12,"MY COMPUTER",0);
     draw_icon(12,88,"MY DOCUMENTS",1);
     draw_icon(12,164,"NOTEPAD",2);
-    draw_icon(12,240,"TERMINAL",3);
-}
-static void draw_terminal_output(int x,int y,int max_y)
-{
-    const char* p=terminal_output;
-    while (*p && y<max_y)
-    {
-        char line[80]; unsigned n=0;
-        while (*p && *p!='\n' && n<68) line[n++]=*p++;
-        line[n]=0;
-        text(line,x,y,WHITE);
-        y+=18;
-        if (*p=='\n') ++p;
-    }
+    draw_icon(104,12,"TERMINAL",3);
 }
 static void draw_window(int kind)
 {
@@ -249,18 +312,40 @@ static void draw_window(int kind)
     }
     else if (kind==W_TERMINAL)
     {
-        text("ATL2S NATIVE COMMAND SHELL",cx+12,cy+10,0x80FF80);
-        draw_terminal_output(cx+12,cy+36,cy+ch-52);
-        text("ATL2S> ",cx+12,cy+ch-34,0x80FF80);
-        text(terminal_line,cx+84,cy+ch-34,WHITE);
-        text("COMMANDS EXECUTED BY THE KERNEL SHELL",cx+12,cy+ch-14,0x808080);
+        text("ATL2S HYPER COMMAND PROMPT",cx+12,cy+10,0x80FF80);
+        text("TYPE HELP FOR AVAILABLE COMMANDS.",cx+12,cy+34,WHITE);
+        text(terminal_output,cx+12,cy+70,WHITE);
+        text("C:\\> ",cx+12,cy+ch-34,0x80FF80);
+        text(terminal_line,cx+72,cy+ch-34,WHITE);
+        text("ENTER RUNS COMMAND",cx+12,cy+ch-14,0x808080);
     }
     else if (kind==W_CONTROL)
     {
         text("CONTROL PANEL",cx+18,cy+18,BLACK);
-        button(cx+20,cy+52,150,42,"DISPLAY"); button(cx+190,cy+52,150,42,"KEYBOARD");
-        button(cx+20,cy+108,150,42,"SYSTEM"); button(cx+190,cy+108,150,42,"REGIONAL");
-        text("CLASSIC CONTROL PANEL PLACEHOLDERS",cx+20,cy+ch-32,BLACK);
+        button(cx+20,cy+52,150,42,"DISPLAY"); button(cx+190,cy+52,150,42,"MOUSE");
+        button(cx+20,cy+108,150,42,"SYSTEM"); button(cx+190,cy+108,150,42,"KEYBOARD");
+        text("OPEN MOUSE AND DESKTOP SETTINGS",cx+20,cy+ch-32,BLACK);
+    }
+    else if (kind==W_SETTINGS)
+    {
+        text("MOUSE AND DESKTOP",cx+18,cy+16,BLACK);
+        text("POINTER SPEED",cx+22,cy+52,BLACK);
+        rect(cx+22,cy+78,cw-44,8,0x808080);
+        const int sx=cx+22+(int)(mouse_sensitivity-50)*(cw-44)/450;
+        rect(sx-4,cy+70,8,24,NAVY);
+        char value[8];
+        value[0]=(char)('0'+(mouse_sensitivity/100));
+        value[1]=(char)('0'+((mouse_sensitivity/10)%10));
+        value[2]=(char)('0'+(mouse_sensitivity%10)); value[3]=0;
+        text(value,cx+cw-42,cy+52,BLACK); text("50%",cx+22,cy+94,BLACK);
+        text("500%",cx+cw-62,cy+94,BLACK);
+        button(cx+22,cy+124,210,30,mouse_acceleration?"ACCELERATION: ON":"ACCELERATION: OFF");
+        button(cx+22,cy+166,210,30,invert_mouse_y?"INVERT Y AXIS: ON":"INVERT Y AXIS: OFF");
+        button(cx+22,cy+208,210,30,swap_mouse_buttons?"SWAP BUTTONS: ON":"SWAP BUTTONS: OFF");
+        button(cx+22,cy+250,210,30,large_cursor?"LARGE CURSOR: ON":"LARGE CURSOR: OFF");
+        text("CHANGES SAVE AUTOMATICALLY TO A2FS.",cx+22,cy+294,BLACK);
+        button(cx+22,cy+ch-42,126,26,"DEFAULTS");
+        button(cx+cw-112,cy+ch-42,94,26,"SAVE");
     }
     else
     {
@@ -275,13 +360,13 @@ static void draw_window(int kind)
 static void draw_start_menu()
 {
     if (!start_open) return;
-    const int y=(int)sh-306;
-    rect(0,y,236,306,FACE); bevel(0,y,236,306,true);
-    rect(4,y+4,34,298,NAVY); text("ATL2S",8,y+18,WHITE); text("HYPER",8,y+38,WHITE);
-    const char* items[]={"MY COMPUTER","NOTEPAD","TERMINAL","CONTROL PANEL","ABOUT A-SHELL","EXIT A-SHELL"};
-    for (int i=0;i<6;++i)
+    const int y=(int)sh-350;
+    rect(0,y,236,350,FACE); bevel(0,y,236,350,true);
+    rect(4,y+4,34,342,NAVY); text("ATL2S",8,y+18,WHITE); text("HYPER",8,y+38,WHITE);
+    const char* items[]={"MY COMPUTER","NOTEPAD","TERMINAL","CONTROL PANEL","SETTINGS","ABOUT A-SHELL","EXIT A-SHELL"};
+    for (int i=0;i<7;++i)
     {
-        int iy=y+12+i*44;
+        int iy=y+10+i*46;
         bool hot=mouse_x>=42 && mouse_x<232 && mouse_y>=iy && mouse_y<iy+40;
         if (hot) rect(42,iy,190,40,SELECT);
         text(items[i],54,iy+12,hot?WHITE:BLACK);
@@ -304,15 +389,32 @@ static void draw_taskbar()
 }
 static void draw_cursor()
 {
-    rect(mouse_x,mouse_y,2,18,BLACK); rect(mouse_x,mouse_y,10,2,BLACK);
-    rect(mouse_x+2,mouse_y+3,2,9,WHITE); rect(mouse_x+4,mouse_y+5,2,8,WHITE);
-    rect(mouse_x+6,mouse_y+7,2,6,WHITE);
+    const int scale = large_cursor ? 2 : 1;
+    rect(mouse_x,mouse_y,2*scale,18*scale,BLACK);
+    rect(mouse_x,mouse_y,10*scale,2*scale,BLACK);
+    rect(mouse_x+2*scale,mouse_y+3*scale,2*scale,9*scale,WHITE);
+    rect(mouse_x+4*scale,mouse_y+5*scale,2*scale,8*scale,WHITE);
+    rect(mouse_x+6*scale,mouse_y+7*scale,2*scale,6*scale,WHITE);
 }
 static void render()
 {
     draw_desktop();
     for (int i=0;i<zcount;++i) draw_window(zorder[i]);
-    draw_taskbar(); draw_start_menu(); draw_cursor(); a2_call(16); dirty=false;
+    draw_taskbar(); draw_start_menu(); draw_cursor(); dirty=false; cursor_dirty=false;
+}
+static void render_cursor_update()
+{
+    clip_enabled = true;
+    clip_x = previous_cursor_x - 1;
+    clip_y = previous_cursor_y - 1;
+    clip_w = large_cursor ? 24 : 14;
+    clip_h = large_cursor ? 39 : 21;
+    draw_desktop();
+    for (int i=0;i<zcount;++i) draw_window(zorder[i]);
+    draw_taskbar(); draw_start_menu();
+    clip_enabled = false;
+    draw_cursor();
+    cursor_dirty = false;
 }
 static void file_open_selected()
 {
@@ -350,18 +452,17 @@ static void file_open_selected()
 static void handle_terminal()
 {
     terminal_line[terminal_len]=0;
-    const uint64_t result=a2_call(17,
-        (uint64_t)terminal_line,
-        (uint64_t)terminal_output,
-        sizeof(terminal_output));
-    if (static_cast<int64_t>(result)<0)
-        copy(terminal_output,sizeof(terminal_output),"ATL2S SHELL BRIDGE ERROR.");
-    else
+    if (equal(terminal_line,"HELP")) copy(terminal_output,sizeof(terminal_output),"HELP  DIR  CLS  VER  EXIT");
+    else if (equal(terminal_line,"CLS")) copy(terminal_output,sizeof(terminal_output),"");
+    else if (equal(terminal_line,"VER")) copy(terminal_output,sizeof(terminal_output),"ATL2S HYPER 0.2.0-DEV / A-SHELL 0.1.0");
+    else if (equal(terminal_line,"DIR"))
     {
-        unsigned n=(unsigned)result;
-        if (n>=sizeof(terminal_output)) n=sizeof(terminal_output)-1;
-        terminal_output[n]=0;
+        char list[180]; const uint64_t got=a2_call(15,(uint64_t)current_path,(uint64_t)list,sizeof(list));
+        if (static_cast<int64_t>(got)<0) copy(terminal_output,sizeof(terminal_output),"A2FS NOT MOUNTED.");
+        else copy(terminal_output,sizeof(terminal_output),list);
     }
+    else if (equal(terminal_line,"EXIT")) close_window(W_TERMINAL);
+    else if (terminal_len) copy(terminal_output,sizeof(terminal_output),"UNKNOWN COMMAND. TYPE HELP.");
     terminal_len=0; terminal_line[0]=0; dirty=true;
 }
 static void handle_key(uint8_t key)
@@ -428,16 +529,17 @@ static void mouse_down()
     if (mouse_y>=task_y && mouse_x<78) { start_open=!start_open; dirty=true; return; }
     if (start_open)
     {
-        const int menu_y=(int)sh-306;
-        if (mouse_x>=42 && mouse_x<236 && mouse_y>=menu_y)
+        const int menu_y=(int)sh-350;
+        if (mouse_x>=42 && mouse_x<236 && mouse_y>=menu_y && mouse_y<menu_y+350)
         {
-            int item=(mouse_y-menu_y-12)/44; start_open=false;
+            int item=(mouse_y-menu_y-10)/46; start_open=false;
             if (item==0) open_window(W_EXPLORER);
             else if (item==1) open_window(W_NOTEPAD);
             else if (item==2) open_window(W_TERMINAL);
             else if (item==3) open_window(W_CONTROL);
-            else if (item==4) open_window(W_ABOUT);
-            else if (item==5) a2_call(0,0);
+            else if (item==4) open_window(W_SETTINGS);
+            else if (item==5) open_window(W_ABOUT);
+            else if (item==6) a2_call(0,0);
             dirty=true; return;
         }
         start_open=false;
@@ -458,12 +560,16 @@ static void mouse_down()
         }
         return;
     }
-    if (mouse_x<75 && mouse_y<326)
+    if (mouse_x>=90 && mouse_x<170 && mouse_y<78)
+    {
+        open_window(W_TERMINAL);
+        return;
+    }
+    if (mouse_x<75 && mouse_y<250)
     {
         if (mouse_y<88) open_window(W_EXPLORER);
         else if (mouse_y<164) open_window(W_EXPLORER);
-        else if (mouse_y<240) open_window(W_NOTEPAD);
-        else open_window(W_TERMINAL);
+        else open_window(W_NOTEPAD);
         return;
     }
     const int k=top_window_at(mouse_x,mouse_y); if (k<0) return;
@@ -489,18 +595,53 @@ static void mouse_down()
     {
         selected_file=(mouse_y-(w.y+31+61))/20; dirty=true;
     }
-    else if (k==W_CONTROL && mouse_y<w.y+180) open_window(W_ABOUT);
+    else if (k==W_CONTROL && mouse_y<w.y+210) open_window(W_SETTINGS);
+    else if (k==W_SETTINGS)
+    {
+        const int cx=w.x+7, cy=w.y+31, cw=w.w-14, ch=w.h-39;
+        if (mouse_y>=cy+66 && mouse_y<=cy+106 && mouse_x>=cx+18 && mouse_x<=cx+cw-18)
+        {
+            int position=mouse_x-(cx+22); if (position<0) position=0;
+            if (position>cw-44) position=cw-44;
+            mouse_sensitivity=50u+(uint32_t)(position*450/(cw-44));
+            adjusting_sensitivity=true;
+            save_settings();
+        }
+        else if (mouse_y>=cy+120 && mouse_y<=cy+160) { mouse_acceleration=!mouse_acceleration; save_settings(); }
+        else if (mouse_y>=cy+162 && mouse_y<=cy+202) { invert_mouse_y=!invert_mouse_y; save_settings(); }
+        else if (mouse_y>=cy+204 && mouse_y<=cy+244) { swap_mouse_buttons=!swap_mouse_buttons; save_settings(); }
+        else if (mouse_y>=cy+246 && mouse_y<=cy+286) { large_cursor=!large_cursor; save_settings(); }
+        else if (mouse_y>=cy+ch-46 && mouse_y<=cy+ch-12)
+        {
+            if (mouse_x<cx+165) { mouse_sensitivity=200; mouse_acceleration=true; invert_mouse_y=false; swap_mouse_buttons=false; large_cursor=false; }
+            save_settings();
+        }
+        dirty=true;
+    }
     else if (k==W_ABOUT && mouse_y>w.y+w.h-60) close_window(k);
     dirty=true;
 }
 static void mouse_move(int dx,int dy)
 {
-    mouse_x+=dx; mouse_y+=dy;
+    previous_cursor_x = mouse_x; previous_cursor_y = mouse_y;
+    mouse_x+=scaled_mouse_delta(dx,false); mouse_y+=scaled_mouse_delta(dy,true);
     if (mouse_x<0) mouse_x=0; if (mouse_y<0) mouse_y=0;
     if (mouse_x>=(int)sw) mouse_x=(int)sw-1;
     if (mouse_y>=(int)sh) mouse_y=(int)sh-1;
+    bool moved_window = false;
+    if (adjusting_sensitivity && (mouse_buttons&1) && active==W_SETTINGS)
+    {
+        Window& w=windows[W_SETTINGS];
+        const int cx=w.x+7, cw=w.w-14;
+        int position=mouse_x-(cx+22);
+        if (position<0) position=0;
+        if (position>cw-44) position=cw-44;
+        const uint32_t next=50u+(uint32_t)(position*450/(cw-44));
+        if (next!=mouse_sensitivity) { mouse_sensitivity=next; save_settings(); dirty=true; }
+    }
     if (drag_window>=0 && (mouse_buttons&1))
     {
+        moved_window = true;
         Window& w=windows[drag_window];
         if (resizing)
         {
@@ -517,7 +658,8 @@ static void mouse_move(int dx,int dy)
             if (w.y+w.h>(int)sh-34) w.y=(int)sh-34-w.h;
         }
     }
-    dirty=true;
+    if (moved_window || start_open) dirty=true;
+    else cursor_dirty=true;
 }
 
 extern "C" [[noreturn]] void _start()
@@ -533,7 +675,7 @@ extern "C" [[noreturn]] void _start()
         if (w.y+w.h>(int)sh-34) w.y=(int)sh-34-w.h;
     }
     mouse_x=(int)sw/2; mouse_y=(int)sh/2;
-    note[0]=0; terminal_line[0]=0; refresh_files();
+    note[0]=0; terminal_line[0]=0; load_settings(); refresh_files();
     for (;;)
     {
         const uint64_t m=a2_call(11);
@@ -542,15 +684,22 @@ extern "C" [[noreturn]] void _start()
             const int dx=(int16_t)((m>>16)&0xFFFF);
             const int dy=(int16_t)((m>>32)&0xFFFF);
             mouse_buttons=(uint8_t)((m>>8)&0xFF);
+            if (swap_mouse_buttons)
+            {
+                const uint8_t left = mouse_buttons & 1u;
+                const uint8_t right = mouse_buttons & 2u;
+                mouse_buttons = (uint8_t)((mouse_buttons & ~3u) | (left ? 2u : 0u) | (right ? 1u : 0u));
+            }
             mouse_move(dx,dy);
             const bool left=(mouse_buttons&1)!=0;
             if (left && !previous_left) mouse_down();
-            if (!left && previous_left) { drag_window=-1; resizing=false; }
+            if (!left && previous_left) { drag_window=-1; resizing=false; adjusting_sensitivity=false; }
             previous_left=left;
         }
         const uint8_t key=(uint8_t)a2_call(12);
         if (key) handle_key(key);
         if (dirty) render();
+        else if (cursor_dirty) render_cursor_update();
         asm volatile("pause");
     }
 }
