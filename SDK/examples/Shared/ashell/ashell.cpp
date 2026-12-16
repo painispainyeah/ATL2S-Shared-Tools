@@ -34,9 +34,9 @@ static char file_listing[1800];
 static char note_path[128] = "/NOTES.TXT";
 static char note[700];
 static unsigned note_len = 0;
-static char terminal_line[96];
+static char terminal_line[256];
 static unsigned terminal_len = 0;
-static char terminal_output[256] = "TYPE HELP FOR COMMANDS.";
+static char terminal_output[1024] = "ATL2S native shell bridge ready. TYPE HELP.";
 
 static void rect(int x, int y, int w, int h, uint32_t color)
 {
@@ -262,6 +262,54 @@ static void draw_desktop()
     draw_icon(12,164,"NOTEPAD",2);
     draw_icon(104,12,"TERMINAL",3);
 }
+static void draw_terminal_output(int x, int y, int max_lines)
+{
+    if (max_lines < 1) return;
+
+    const unsigned wrap_width = 58;
+    unsigned total_lines = 1;
+    unsigned column = 0;
+    for (unsigned i = 0; terminal_output[i]; ++i)
+    {
+        if (terminal_output[i] == '\n') { ++total_lines; column = 0; }
+        else if (++column >= wrap_width) { ++total_lines; column = 0; }
+    }
+
+    const unsigned skip = total_lines > (unsigned)max_lines
+        ? total_lines - (unsigned)max_lines : 0;
+    unsigned logical_line = 0;
+    unsigned shown = 0;
+    char line[80];
+    unsigned length = 0;
+    column = 0;
+
+    for (unsigned i = 0;; ++i)
+    {
+        const char c = terminal_output[i];
+        const bool end = c == 0;
+        if (c == '\n' || end || column >= wrap_width)
+        {
+            line[length] = 0;
+            if (logical_line >= skip && shown < (unsigned)max_lines)
+            {
+                if (length) text(line, x, y, WHITE);
+                y += 16;
+                ++shown;
+            }
+            length = 0;
+            column = 0;
+            ++logical_line;
+            if (end) break;
+            if (c == '\n') continue;
+        }
+        if (!end)
+        {
+            if (length + 1 < sizeof(line)) line[length++] = c;
+            ++column;
+        }
+    }
+}
+
 static void draw_window(int kind)
 {
     Window& w = windows[kind];
@@ -312,12 +360,12 @@ static void draw_window(int kind)
     }
     else if (kind==W_TERMINAL)
     {
-        text("ATL2S HYPER COMMAND PROMPT",cx+12,cy+10,0x80FF80);
-        text("TYPE HELP FOR AVAILABLE COMMANDS.",cx+12,cy+34,WHITE);
-        text(terminal_output,cx+12,cy+70,WHITE);
-        text("C:\\> ",cx+12,cy+ch-34,0x80FF80);
-        text(terminal_line,cx+72,cy+ch-34,WHITE);
-        text("ENTER RUNS COMMAND",cx+12,cy+ch-14,0x808080);
+        text("ATL2S NATIVE COMMAND SHELL",cx+12,cy+10,0x80FF80);
+        text("OUTPUT:",cx+12,cy+34,0x80FF80);
+        draw_terminal_output(cx+12,cy+56,(ch-112)/16);
+        text("ATL2S> ",cx+12,cy+ch-34,0x80FF80);
+        text(terminal_line,cx+76,cy+ch-34,WHITE);
+        text("ENTER EXECUTES IN THE KERNEL SHELL",cx+12,cy+ch-14,0x808080);
     }
     else if (kind==W_CONTROL)
     {
@@ -451,19 +499,39 @@ static void file_open_selected()
 }
 static void handle_terminal()
 {
-    terminal_line[terminal_len]=0;
-    if (equal(terminal_line,"HELP")) copy(terminal_output,sizeof(terminal_output),"HELP  DIR  CLS  VER  EXIT");
-    else if (equal(terminal_line,"CLS")) copy(terminal_output,sizeof(terminal_output),"");
-    else if (equal(terminal_line,"VER")) copy(terminal_output,sizeof(terminal_output),"ATL2S HYPER 0.2.0-DEV / A-SHELL 0.1.0");
-    else if (equal(terminal_line,"DIR"))
+    terminal_line[terminal_len] = 0;
+
+    if (equal(terminal_line, "EXIT"))
     {
-        char list[180]; const uint64_t got=a2_call(15,(uint64_t)current_path,(uint64_t)list,sizeof(list));
-        if (static_cast<int64_t>(got)<0) copy(terminal_output,sizeof(terminal_output),"A2FS NOT MOUNTED.");
-        else copy(terminal_output,sizeof(terminal_output),list);
+        close_window(W_TERMINAL);
     }
-    else if (equal(terminal_line,"EXIT")) close_window(W_TERMINAL);
-    else if (terminal_len) copy(terminal_output,sizeof(terminal_output),"UNKNOWN COMMAND. TYPE HELP.");
-    terminal_len=0; terminal_line[0]=0; dirty=true;
+    else if (equal(terminal_line, "CLS") || equal(terminal_line, "CLEAR"))
+    {
+        copy(terminal_output, sizeof(terminal_output), "");
+    }
+    else if (terminal_len)
+    {
+        const uint64_t result = a2_call(
+            17,
+            (uint64_t)terminal_line,
+            (uint64_t)terminal_output,
+            sizeof(terminal_output)
+        );
+
+        if (static_cast<int64_t>(result) < 0)
+        {
+            copy(terminal_output, sizeof(terminal_output),
+                 "ATL2S SHELL BRIDGE FAILED. CHECK HYPER SYSCALL 17.");
+        }
+        else if (result == 0 && !terminal_output[0])
+        {
+            copy(terminal_output, sizeof(terminal_output), "COMMAND COMPLETED.");
+        }
+    }
+
+    terminal_len = 0;
+    terminal_line[0] = 0;
+    dirty = true;
 }
 static void handle_key(uint8_t key)
 {
