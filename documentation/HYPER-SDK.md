@@ -50,8 +50,15 @@ The table reflects the syscall handler currently present in HYPER's x86-64 kerne
 | 6 | Clear terminal | None | 0 |
 | 7 | Get terminal columns | None | Column count |
 | 8 | Get terminal rows | None | Row count |
+| 9 | Fill framebuffer rectangle | `RDI=x, RSI=y, RDX=width, RCX=height, R8=0x00RRGGBB` | 0 |
+| 10 | Draw bounded text | `RDI=NUL-terminated text, RSI=x, RDX=y, RCX=0x00RRGGBB` | 0, or negative error |
+| 11 | Poll PS/2 mouse | None | Packed event: bit 0 present, bits 8-15 buttons, bits 16-31 signed dx, bits 32-47 signed dy |
+| 12 | Poll keyboard | None | Key byte, or 0 if no key; Ctrl+C aborts |
+| 13 | Get framebuffer width | None | Pixel width |
+| 14 | Get framebuffer height | None | Pixel height |
+| 15 | List A2FS directory | `RDI=path, RSI=output buffer, RDX=capacity` | Bytes written, or negative error |
 
-Pointers passed by userspace must refer to valid user memory. The kernel performs range checks for the buffer and path arguments used by the current handlers.
+Pointers passed by userspace must refer to valid user memory. The kernel performs range checks for the buffer and path arguments used by the current handlers. Syscall 10 copies a bounded NUL-terminated string before drawing it. Syscall 15 writes newline-separated A2FS entry names, with a trailing slash on directory names. The mouse interface is polling-only and currently assumes a three-byte PS/2 mouse packet.
 
 For syscalls 3 and 4, paths are A2FS paths, not host filesystem paths. Filesystem operations require an available, mounted A2FS volume.
 
