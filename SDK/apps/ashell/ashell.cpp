@@ -509,6 +509,14 @@ extern "C" [[noreturn]] void _start()
 {
     sw=(uint32_t)a2_call(13); sh=(uint32_t)a2_call(14);
     if (sw<640) sw=640; if (sh<480) sh=480;
+    for (int i=0;i<W_COUNT;++i)
+    {
+        Window& w=windows[i];
+        if (w.w>(int)sw-16) w.w=(int)sw-16;
+        if (w.h>(int)sh-52) w.h=(int)sh-52;
+        if (w.x+w.w>(int)sw) w.x=(int)sw-w.w-4;
+        if (w.y+w.h>(int)sh-34) w.y=(int)sh-34-w.h;
+    }
     mouse_x=(int)sw/2; mouse_y=(int)sh/2;
     note[0]=0; terminal_line[0]=0; refresh_files();
     for (;;)
