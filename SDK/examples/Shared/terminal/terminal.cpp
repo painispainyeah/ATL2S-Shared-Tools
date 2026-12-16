@@ -244,10 +244,16 @@ static void run_command()
         return;
     }
 
-    if ((command_line[0] == 'c' || command_line[0] == 'C') &&
-        (command_line[1] == 'l' || command_line[1] == 'L') &&
-        (command_line[2] == 's' || command_line[2] == 'S') &&
-        command_line[3] == 0)
+    if (((command_line[0] == 'c' || command_line[0] == 'C') &&
+         (command_line[1] == 'l' || command_line[1] == 'L') &&
+         (command_line[2] == 's' || command_line[2] == 'S') &&
+         command_line[3] == 0) ||
+        ((command_line[0] == 'c' || command_line[0] == 'C') &&
+         (command_line[1] == 'l' || command_line[1] == 'L') &&
+         (command_line[2] == 'e' || command_line[2] == 'E') &&
+         (command_line[3] == 'a' || command_line[3] == 'A') &&
+         (command_line[4] == 'r' || command_line[4] == 'R') &&
+         command_line[5] == 0))
     {
         clear_history();
         prompt();
