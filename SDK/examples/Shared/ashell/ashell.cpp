@@ -362,7 +362,7 @@ static void draw_start_menu()
     draw_text("HYPER", x + 10, top + height - 35, COLOR_WHITE);
 
     draw_text("APPLICATIONS", x + 66, top + 15, COLOR_BLACK);
-    draw_text("Installed from /src", x + 66, top + 34, COLOR_SHADOW);
+    draw_text("System + /src apps", x + 66, top + 34, COLOR_SHADOW);
     rect(x + 62, top + 55, width - 70, 1, COLOR_SHADOW);
 
     const int rows = visible_app_rows();
