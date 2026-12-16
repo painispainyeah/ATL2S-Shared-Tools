@@ -53,6 +53,24 @@ struct DrawCommand
     char text[96];
 };
 
+// Keep these layouts identical to HYPER's ProcessInfo and WindowConfig ABI.
+struct ProcessInfo
+{
+    uint64_t pid;
+    uint32_t state;
+    char name[24];
+    uint32_t reserved;
+};
+
+struct WindowConfig
+{
+    uint32_t x, y, width, height;
+    uint32_t frame_x, frame_y, frame_width, frame_height;
+    uint32_t z, visible;
+    char title[24];
+};
+
+static unsigned window_placement = 0;
 static DrawCommand draw_commands[DRAW_COMMAND_CAPACITY];
 static unsigned draw_command_count = 0;
 
@@ -295,9 +313,97 @@ static void keep_selection_visible()
     if (scroll_offset < 0) scroll_offset = 0;
 }
 
+static bool process_was_running(
+    uint64_t pid,
+    const ProcessInfo* processes,
+    uint64_t count
+)
+{
+    for (uint64_t i = 0; i < count; ++i)
+        if (processes[i].pid == pid) return true;
+    return false;
+}
+
+static void configure_launched_window(const char* app_name,
+                                      const ProcessInfo* before,
+                                      uint64_t before_count)
+{
+    ProcessInfo after[16] = {};
+    const uint64_t after_count = a2_call(
+        20, (uint64_t)after, 16
+    );
+
+    uint64_t new_pid = 0;
+    for (uint64_t i = 0; i < after_count && i < 16; ++i)
+    {
+        if (after[i].pid &&
+            !process_was_running(after[i].pid, before, before_count))
+        {
+            new_pid = after[i].pid;
+            break;
+        }
+    }
+
+    if (!new_pid) return;
+
+    // Leave room for the compositor's title bar and borders. The client
+    // surface is deliberately smaller than the physical display.
+    uint32_t client_width = screen_width > 760 ? 720 : screen_width - 60;
+    uint32_t client_height = screen_height > 600 ? 460 : screen_height - 120;
+    if (client_width < 480) client_width = 480;
+    if (client_height < 300) client_height = 300;
+
+    const uint32_t frame_width = client_width + 6;
+    const uint32_t frame_height = client_height + 28;
+    const uint32_t cascade = (window_placement++ % 8) * 28;
+
+    uint32_t frame_x = screen_width > frame_width
+        ? (screen_width - frame_width) / 2 + cascade : 0;
+    uint32_t frame_y = screen_height > frame_height
+        ? (screen_height - frame_height) / 2 + cascade : 0;
+
+    if (frame_x + frame_width > screen_width)
+        frame_x = screen_width - frame_width;
+    if (frame_y + frame_height > screen_height)
+        frame_y = screen_height - frame_height;
+
+    WindowConfig config{};
+    config.x = frame_x + 3;
+    config.y = frame_y + 25;
+    config.width = client_width;
+    config.height = client_height;
+    config.frame_x = frame_x;
+    config.frame_y = frame_y;
+    config.frame_width = frame_width;
+    config.frame_height = frame_height;
+    config.z = 0;
+    config.visible = 1;
+
+    const char* title = string_equal(app_name, "terminal")
+        ? "Terminal" : app_name;
+    unsigned i = 0;
+    while (title[i] && i + 1 < sizeof(config.title))
+    {
+        config.title[i] = title[i];
+        ++i;
+    }
+    config.title[i] = 0;
+
+    // Syscall 32 is restricted to the registered desktop process. It
+    // allocates/resizes the new process's private surface and assigns its
+    // window frame. Syscall 35 transfers keyboard focus to that process.
+    if (a2_call(32, new_pid, (uint64_t)&config) == 0)
+        a2_call(35, new_pid);
+}
+
 static void launch_selected_app()
 {
     if (selected_app < 0 || (unsigned)selected_app >= app_count) return;
+
+    ProcessInfo before[16] = {};
+    const uint64_t before_count = a2_call(
+        20, (uint64_t)before, 16
+    );
 
     launch_output[0] = 0;
     // The kernel shell's generic resolver launches /src/NAME/NAME.a2ex as
@@ -307,6 +413,10 @@ static void launch_selected_app()
         (uint64_t)app_names[selected_app],
         (uint64_t)launch_output,
         sizeof(launch_output)
+    );
+
+    configure_launched_window(
+        app_names[selected_app], before, before_count
     );
 
     start_open = false;
