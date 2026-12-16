@@ -26,7 +26,7 @@ static bool dirty = true;
 static bool cursor_dirty = false;
 static uint64_t desktop_pid = 0;
 
-static constexpr unsigned MAX_APPS = 32;
+static constexpr unsigned MAX_APPS = 64;
 static constexpr unsigned MAX_WINDOWS = 15;
 static constexpr unsigned MAX_PROCESSES = 16;
 static constexpr unsigned DRAW_CAPACITY = 2048;
@@ -57,7 +57,7 @@ struct WindowConfig
 
 struct App
 {
-    char name[32];
+    char name[96];
 };
 
 struct AppWindow
@@ -80,7 +80,7 @@ static AppWindow windows[MAX_WINDOWS];
 static unsigned window_count = 0;
 static ProcessInfo process_snapshot[MAX_PROCESSES];
 static char directory_buffer[4096];
-static char probe_path[128];
+static char probe_path[256];
 static uint8_t probe_data[8];
 static char launch_output[512];
 static uint32_t z_counter = 1;
@@ -196,14 +196,6 @@ static int snapshot_processes()
     return (int)a2_call(20, (uint64_t)process_snapshot, MAX_PROCESSES);
 }
 
-static bool process_exists(uint64_t pid)
-{
-    const int count = snapshot_processes();
-    for (int i = 0; i < count; ++i)
-        if (process_snapshot[i].pid == pid) return true;
-    return false;
-}
-
 static int find_window(uint64_t pid)
 {
     for (unsigned i = 0; i < window_count; ++i)
@@ -243,7 +235,7 @@ static void refresh_apps()
     unsigned cursor = 0;
     while (cursor < (unsigned)bytes && app_count < MAX_APPS)
     {
-        char name[32];
+        char name[96];
         unsigned n = 0;
         while (cursor < (unsigned)bytes &&
                directory_buffer[cursor] != '\n' &&
@@ -256,8 +248,9 @@ static void refresh_apps()
         if (cursor < (unsigned)bytes) ++cursor;
         name[n] = 0;
 
-        if (n && name[n - 1] == '/') name[--n] = 0;
-        if (!n || equal_text(name, ".") || equal_text(name, ".."))
+        const bool is_directory = n && name[n - 1] == '/';
+        if (is_directory) name[--n] = 0;
+        if (!is_directory || !n || equal_text(name, ".") || equal_text(name, ".."))
             continue;
 
         copy_text(probe_path, sizeof(probe_path), "/src/");
