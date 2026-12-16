@@ -7,11 +7,13 @@ A-Shell is an experimental freestanding Ring 3 desktop application for ATL2S HYP
 - Desktop shortcuts and classic Start menu.
 - Window focus and z-order, minimize, maximize, close, drag, and resize.
 - PS/2 mouse and nonblocking keyboard input.
-- Adjustable pointer sensitivity (50%-300%), pointer acceleration, and optional vertical-axis inversion.
+- Adjustable pointer sensitivity (50%-500%) with a draggable slider, pointer acceleration, vertical-axis inversion, left/right button swapping, and a large-cursor option.
+- Mouse settings persist in `/A-SHELL.CFG` on A2FS.
+- A desktop Terminal shortcut opens the built-in terminal window directly.
 - Settings are persisted in `/A-SHELL.CFG` on A2FS.
 - Explorer view backed by A2FS directory listing, file open, and directory navigation.
 - Notepad with A2FS open/save (`Ctrl+O` / `Ctrl+S`).
-- Built-in terminal window with `HELP`, `DIR`, `CLS`, `VER`, and `EXIT`.
+- Built-in desktop terminal window with `HELP`, `DIR`, `CLS`, `VER`, and `EXIT`, accessible from both the desktop and Start menu.
 - Control Panel and About windows.
 - Keyboard shortcuts: Esc closes the active window, Tab cycles windows, and Ctrl+Q closes Notepad.
 
@@ -51,7 +53,7 @@ The standalone terminal supports `HELP`, `VER`, `CLS`, `LS`, `CAT`, `WRITE`, and
 
 ## Kernel ABI
 
-A-Shell uses HYPER syscalls 9-15 for rectangle drawing, text drawing, mouse polling, nonblocking keyboard polling, framebuffer dimensions, and A2FS directory listing. The mouse driver is polling-only and does not install an IRQ handler.
+A-Shell uses HYPER syscalls 9-15 for rectangle drawing, text drawing, mouse polling, nonblocking keyboard polling, framebuffer dimensions, and A2FS directory listing. The PS/2 mouse driver is polling-only and does not install an IRQ handler. It now accumulates movement from every packet drained during a poll (rather than dropping all but the last packet), drains a larger pending queue, and requests a 200 Hz reporting rate where supported.
 
 ## Limitations
 
